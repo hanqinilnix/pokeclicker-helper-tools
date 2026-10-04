@@ -13,7 +13,12 @@ class ShimElement {
         this.tagName = tagName.toUpperCase();
         this.id = '';
         this._classes = [];
-        this.style = {};
+        // setProperty keeps the priority, which is what beats a d-flex class.
+        this.style = {
+            priorities: {},
+            setProperty(name, value, priority) { this[name] = value; this.priorities[name] = priority || ''; },
+            removeProperty(name) { this[name] = ''; delete this.priorities[name]; },
+        };
         this._text = '';
         this.children = [];
         this.parentNode = null;
@@ -30,6 +35,12 @@ class ShimElement {
             add: (...names) => names.forEach((name) => { if (!self._classes.includes(name)) self._classes.push(name); }),
             remove: (...names) => { self._classes = self._classes.filter((name) => !names.includes(name)); },
             contains: (name) => self._classes.includes(name),
+            toggle: (name, wanted) => {
+                const shouldHave = wanted ?? !self._classes.includes(name);
+                self._classes = self._classes.filter((existing) => existing !== name);
+                if (shouldHave) self._classes.push(name);
+                return shouldHave;
+            },
         };
     }
     get textContent() {
@@ -63,6 +74,7 @@ class ShimElement {
     remove() { this.detach(this); this.parentNode = null; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     getAttribute(name) { return this.attributes[name] ?? null; }
+    removeAttribute(name) { delete this.attributes[name]; if (name === 'src') this.src = undefined; }
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); }
     matches(selector) { return selector.includes('input') && this.tagName === 'INPUT'; }
     // Leaving a field fires its change listeners, as a browser does.
@@ -73,10 +85,14 @@ const allElements = [];
 const keydownHandlers = [];
 const makeElement = (tagName) => { const element = new ShimElement(tagName); allElements.push(element); return element; };
 
+// Selectors that pick one specific fixture; filled in once it is built.
+const selectorTargets = {};
+
 const document = {
     createElement: makeElement,
     getElementById: (id) => allElements.find((element) => element.id === id) ?? null,
     querySelector: (selector) => {
+        if (selectorTargets[selector]) return selectorTargets[selector];
         const byClass = {
             '#breedingModal .hatchery-warnings': 'hatchery-warnings',
             '#dungeonGuidesModal .nav-tabs': 'nav-tabs',
@@ -109,6 +125,15 @@ const makeObservable = (initial) => {
 };
 
 const GameConstants = {
+    AlcremieSweet: ['Strawberry Sweet', 'Love Sweet', 'Berry Sweet', 'Clover Sweet', 'Flower Sweet', 'Star Sweet', 'Ribbon Sweet'],
+    // Mirrors GameConstants.formatTimeShortWords, which takes milliseconds.
+    formatTimeShortWords: (input) => {
+        if (!input) return 'now';
+        const time = Math.abs(input);
+        if (time > 86400000) return Math.ceil(time / 86400000) + ' days';
+        if (time > 3600000) return Math.ceil(time / 3600000) + ' hours';
+        return Math.ceil(time / 60000) + ' mins';
+    },
     DungeonTileType: { empty: 0, entrance: 1, enemy: 2, chest: 3, boss: 4, ladder: 5 },
     GameState: { loading: -1, idle: 0, paused: 1, fighting: 2, gym: 3, dungeon: 4, safari: 5, town: 6, shop: 7, battleFrontier: 8, temporaryBattle: 9 },
     DungeonInteractionSource: { Click: 0, Keybind: 1, HeldKeybind: 2, DungeonGuide: 3 },
@@ -292,16 +317,188 @@ const underground = {
     battery: { canDischarge: () => mineCanDischarge, discharge: () => { mineDischarges++; } },
 };
 
+// --- farming shim ---------------------------------------------------------
+// The game's BerryType enum in full, in order: the wiki setups are keyed by
+// these ids, so a trimmed list would plant the wrong berries.
+const BERRY_NAMES = [
+    'Cheri', 'Chesto', 'Pecha', 'Rawst', 'Aspear', 'Leppa', 'Oran', 'Sitrus',
+    'Persim', 'Razz', 'Bluk', 'Nanab', 'Wepear', 'Pinap', 'Figy', 'Wiki', 'Mago', 'Aguav', 'Iapapa', 'Lum',
+    'Pomeg', 'Kelpsy', 'Qualot', 'Hondew', 'Grepa', 'Tamato', 'Cornn', 'Magost', 'Rabuta', 'Nomel',
+    'Spelon', 'Pamtre', 'Watmel', 'Durin', 'Belue', 'Pinkan',
+    'Occa', 'Passho', 'Wacan', 'Rindo', 'Yache', 'Chople', 'Kebia', 'Shuca', 'Coba', 'Payapa', 'Tanga',
+    'Charti', 'Kasib', 'Haban', 'Colbur', 'Babiri', 'Chilan', 'Roseli', 'Snover',
+    'Micle', 'Custap', 'Jaboca', 'Rowap', 'Kee', 'Maranga', 'Liechi', 'Ganlon', 'Salac', 'Petaya',
+    'Apicot', 'Lansat', 'Starf', 'Enigma', 'Hopo',
+];
+const BerryType = {};
+BERRY_NAMES.forEach((name, index) => { BerryType[name] = index; BerryType[index] = name; });
+
+// [seconds to ripe, berries per harvest, farm points per harvest] for all 70, as
+// BerryList has them, so the helper's rankings and its planting schedule come
+// out the way they would in the game.
+const BERRY_STATS = {
+    Cheri: [30, 2, 5], Chesto: [40, 3, 6], Pecha: [60, 4, 7], Rawst: [80, 5, 8],
+    Aspear: [120, 6, 9], Leppa: [240, 7, 10], Oran: [300, 8, 20], Sitrus: [600, 9, 30],
+    Persim: [90, 5, 10], Razz: [250, 7, 15], Bluk: [330, 9, 20], Nanab: [250, 11, 25],
+    Wepear: [400, 12, 30], Pinap: [240, 13, 35], Figy: [350, 14, 40], Wiki: [360, 15, 45],
+    Mago: [370, 16, 50], Aguav: [350, 17, 55], Iapapa: [380, 18, 60], Lum: [3600, 1, 540],
+    Pomeg: [5400, 20, 500], Kelpsy: [6000, 21, 525], Qualot: [4800, 22, 550],
+    Hondew: [10800, 23, 2000], Grepa: [7200, 24, 600], Tamato: [8640, 25, 625],
+    Cornn: [9000, 26, 700], Magost: [14400, 27, 750], Rabuta: [12240, 28, 800],
+    Nomel: [15120, 29, 850], Spelon: [15480, 30, 900], Pamtre: [18000, 31, 950],
+    Watmel: [16560, 32, 1000], Durin: [21600, 33, 1050], Belue: [19800, 20, 1100],
+    Pinkan: [14400, 3, 2500], Occa: [21960, 21, 1200], Passho: [21600, 22, 1300],
+    Wacan: [1800, 2, 250], Rindo: [28800, 24, 1400], Yache: [43200, 25, 1500],
+    Chople: [36000, 26, 1600], Kebia: [600, 1, 50], Shuca: [39600, 28, 1700],
+    Coba: [19800, 29, 1800], Payapa: [34200, 30, 1900], Tanga: [3600, 3, 500],
+    Charti: [37800, 32, 2000], Kasib: [300, 1, 25], Haban: [86400, 34, 4000],
+    Colbur: [27000, 35, 2300], Babiri: [64800, 36, 2400], Chilan: [7200, 10, 500],
+    Roseli: [25200, 38, 2500], Snover: [14400, 5, 1250], Micle: [31680, 1, 2600],
+    Custap: [27360, 1, 2700], Jaboca: [15000, 1, 2800], Rowap: [21240, 1, 2900],
+    Kee: [36360, 1, 3000], Maranga: [40320, 1, 8000], Liechi: [172800, 0.5, 10000],
+    Ganlon: [172800, 0.5, 10000], Salac: [172800, 0.5, 10000], Petaya: [86400, 0.5, 15000],
+    Apicot: [86400, 0.5, 15000], Lansat: [86400, 0.5, 15000], Starf: [86400, 0.5, 15000],
+    Enigma: [86400, 0.5, 15000], Hopo: [86400, 1, 15000],
+};
+const AuraType = {};
+['Growth', 'Replant', 'Mutation', 'Harvest', 'Egg', 'Attract', 'Shiny', 'Death', 'Boost', 'Roaming', 'Ev', 'Decay', 'Xp', 'Pickup']
+    .forEach((name, index) => { AuraType[name] = index; AuraType[index] = name; });
+
+// The auras BerryList gives these berries, by stage from Taller to Berry.
+const BERRY_AURAS = {
+    Lum: ['Boost', [1.01, 1.02, 1.03]], Passho: ['Harvest', [1.1, 1.2, 1.3]], Wacan: ['Growth', [1.1, 1.2, 1.3]],
+    Rindo: ['Pickup', [1.005, 1.01, 1.015]], Chople: ['Egg', [1.01, 1.02, 1.03]], Roseli: ['Attract', [1.02, 1.04, 1.07]],
+    Chilan: ['Egg', [0.99, 0.98, 0.97]], Micle: ['Attract', [0.99, 0.97, 0.95]], Custap: ['Xp', [1.005, 1.01, 1.015]],
+    Jaboca: ['Roaming', [1.01, 1.02, 1.03]], Rowap: ['Ev', [1.005, 1.01, 1.015]], Starf: ['Shiny', [1.005, 1.01, 1.015]],
+    Haban: ['Decay', [0.8, 0.6, 0.5]],
+};
+const BerryList = BERRY_NAMES.map((name) => {
+    const [ripe, harvestAmount, farmValue] = BERRY_STATS[name];
+    const aura = BERRY_AURAS[name]
+        ? { auraType: AuraType[BERRY_AURAS[name][0]], getAuraValue: (stage) => (stage < 2 ? 1 : BERRY_AURAS[name][1][stage - 2]) }
+        : undefined;
+    return { growthTime: [ripe / 4, ripe / 2, (ripe * 3) / 4, ripe, ripe * 2], harvestAmount, farmValue, aura };
+});
+
+const PlotStage = { Seed: 0, Sprout: 1, Taller: 2, Bloom: 3, Berry: 4 };
+const MulchType = { None: -1, Boost_Mulch: 0, Rich_Mulch: 1, Surprise_Mulch: 2, Amaze_Mulch: 3, Freeze_Mulch: 4, Gooey_Mulch: 5 };
+const MULCH_NAMES = ['Boost', 'Rich', 'Surprise', 'Amaze', 'Freeze', 'Gooey'];
+const FARM_WIDTH = 5;
+const Plot = {};
+
+const farmActions = [];
+const makeFarmPlot = () => ({
+    isUnlocked: true,
+    isSafeLocked: false,
+    berry: -1,
+    mulch: -1,
+    wanderer: null,
+    _stage: PlotStage.Seed,
+    // Seconds until a ripe berry withers, as calcTimeLeft(true) reports it.
+    _witherIn: 9999,
+    isEmpty() { return this.berry === -1; },
+    stage() { return this._stage; },
+    getGrowthMultiplier: () => 1,
+    calcTimeLeft() { return this._stage === PlotStage.Berry ? this._witherIn : BerryList[this.berry].growthTime[3]; },
+    canCatchWanderer() { return !!this.wanderer; },
+});
+const farming = {
+    canAccess: () => true,
+    plotList: Array.from({ length: 25 }, makeFarmPlot),
+    berryInventory: BERRY_NAMES.map(() => makeObservable(1000)),
+    unlockedBerries: BERRY_NAMES.map(() => makeObservable(true)),
+    mulchList: MULCH_NAMES.map(() => makeObservable(100)),
+    getGrowthMultiplier: () => 1,
+    hasBerry: (berry) => farming.berryInventory[berry]() > 0,
+    plant: (index, berry) => {
+        const plot = farming.plotList[index];
+        if (!plot.isEmpty() || !farming.hasBerry(berry)) return;
+        plot.berry = berry;
+        plot._stage = PlotStage.Seed;
+        farmActions.push('plant ' + index + ' ' + BerryType[berry]);
+    },
+    harvest: (index) => {
+        const plot = farming.plotList[index];
+        if (plot.isEmpty() || plot.stage() !== PlotStage.Berry) return;
+        farmActions.push('harvest ' + index + ' ' + BerryType[plot.berry]);
+        plot.berry = -1;
+        plot._stage = PlotStage.Seed;
+        plot._witherIn = 9999;
+    },
+    // As Farming.shovel has it: a ripe berry is harvested, anything else costs a shovel.
+    shovelAmt: makeObservable(10),
+    shovel: (index) => {
+        const plot = farming.plotList[index];
+        if (plot.isEmpty()) return;
+        if (plot.stage() === PlotStage.Berry) {
+            farming.harvest(index);
+            return;
+        }
+        if (farming.shovelAmt() <= 0) return;
+        farming.shovelAmt(farming.shovelAmt() - 1);
+        farmActions.push('shovel ' + index + ' ' + BerryType[plot.berry]);
+        plot.berry = -1;
+        plot._stage = PlotStage.Seed;
+    },
+    // As canMulch has it: a plot takes more of the mulch it has, never another.
+    addMulch: (index, mulch, amount) => {
+        const plot = farming.plotList[index];
+        if (plot.mulch !== MulchType.None && plot.mulch !== mulch) return;
+        if (farming.mulchList[mulch]() <= 0) return;
+        farming.mulchList[mulch](farming.mulchList[mulch]() - amount);
+        plot.mulch = mulch;
+        farmActions.push('mulch ' + index + ' ' + MULCH_NAMES[mulch] + ' x' + amount);
+    },
+    handleWanderer: (plot) => {
+        farmActions.push('catch ' + farming.plotList.indexOf(plot) + ' ' + plot.wanderer);
+        plot.wanderer = null;
+    },
+    // What the Mutation goal reads: which berry, and whether the game allows it now.
+    mutations: [
+        { mutatedBerry: BerryType.Chople, unlocked: true },
+        { mutatedBerry: BerryType.Kee, unlocked: true },
+        { mutatedBerry: BerryType.Coba, unlocked: true },
+        { mutatedBerry: BerryType.Enigma, unlocked: true },
+    ],
+};
+const resetFarm = () => {
+    farmActions.length = 0;
+    farming.plotList.forEach((plot) => {
+        Object.assign(plot, { berry: -1, _stage: PlotStage.Seed, isSafeLocked: false, mulch: -1, wanderer: null, _witherIn: 9999 });
+    });
+};
+
+// What getReqs answers, north, west, east, south; per player in the game.
+let enigmaReqs = [BerryType.Pomeg, BerryType.Kelpsy, BerryType.Qualot, BerryType.Hondew];
+const EnigmaMutation = { getReqs: () => enigmaReqs.slice() };
+
+// Every sweet the Battle Cafe sells, in AlcremieSweet order, priced as getPrice prices them.
+const SWEET_PRICES = [
+    [['Cheri', 500], ['Leppa', 500], ['Razz', 50]],
+    [['Haban', 200], ['Roseli', 700], ['Lansat', 5]],
+    [['Passho', 1000], ['Yache', 75], ['Coba', 150]],
+    [['Wepear', 1000], ['Aguav', 2000], ['Lum', 10]],
+    [['Figy', 15000], ['Iapapa', 20000], ['Liechi', 3]],
+    [['Pinap', 2000], ['Grepa', 100], ['Nomel', 50]],
+    [['Bluk', 3000], ['Pamtre', 50], ['Payapa', 100]],
+];
+const ALCREMIE_SWEETS = ['Strawberry Sweet', 'Love Sweet', 'Berry Sweet', 'Clover Sweet', 'Flower Sweet', 'Star Sweet', 'Ribbon Sweet'];
+const BattleCafeController = {
+    evolutions: Object.fromEntries(SWEET_PRICES.map((_, sweet) => [sweet, {}])),
+    getPrice: (sweet) => SWEET_PRICES[sweet].map(([name, amount]) => ({ berry: BerryType[name], amount })),
+};
+
 const timers = [];
 const refreshHandlers = [];
 const safariHandlers = [];
 const miningHandlers = [];
+const farmHandlers = [];
 const autoFillHandlers = [];
 const context = {
     document,
     console,
     localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
-    setInterval: (fn, ms) => { timers.push(ms); if (ms === 500) refreshHandlers.push(fn); if (ms === 2000) autoFillHandlers.push(fn); if (ms === 60) safariHandlers.push(fn); if (ms === 50) miningHandlers.push(fn); return timers.length; },
+    setInterval: (fn, ms) => { timers.push(ms); if (ms === 500) refreshHandlers.push(fn); if (ms === 2000) autoFillHandlers.push(fn); if (ms === 60) safariHandlers.push(fn); if (ms === 50) miningHandlers.push(fn); if (ms === 1000) farmHandlers.push(fn); return timers.length; },
     setTimeout: (fn, ms) => { timers.push('timeout:' + ms); return timers.length; },
     GameConstants: Object.assign({ Currency: { money: 0, questPoint: 1, dungeonToken: 2, diamond: 3 } }, GameConstants),
     DungeonRunner: {
@@ -334,6 +531,7 @@ const context = {
             wallet,
             gems,
             underground,
+            farming,
             challenges: { list: { regionalAttackDebuff: { active: () => false } } },
         },
     },
@@ -364,6 +562,15 @@ const context = {
     SafariBattle,
     BaitList,
     OakItemType: { Magic_Ball: 0 },
+    BerryType,
+    BerryList,
+    PlotStage,
+    Plot,
+    BattleCafeController,
+    AuraType,
+    MulchType,
+    EnigmaMutation,
+    FarmController: { getBerryImage: (index) => 'assets/images/items/berry/' + BerryType[index] + '.png' },
     UndergroundToolType: { Chisel: 0, Hammer: 1, Bomb: 2, Survey: 3 },
     DisplayObservables,
     $: jQueryShim,
@@ -418,6 +625,26 @@ quickSellGroup.appendChild(quickSellButton);
 const treasuresTab = makeElement('div');
 treasuresTab.id = 'treasures';
 treasuresTab.appendChild(quickSellGroup);
+
+// farm modal: the tab strip, with the Farm Points button the game pins last
+const farmTabList = makeElement('ul');
+farmTabList.className = 'nav nav-tabs nav-fill';
+['Farm', 'Farm Hands', 'Berrydex', 'Help'].forEach((name) => {
+    const item = makeElement('li');
+    item.className = 'nav-item';
+    const link = makeElement('a');
+    link.className = 'nav-link';
+    link.textContent = name;
+    item.appendChild(link);
+    farmTabList.appendChild(item);
+});
+const farmPointsButton = makeElement('btn');
+farmPointsButton.className = 'btn btn-primary';
+farmTabList.appendChild(farmPointsButton);
+const farmTabContent = makeElement('div');
+farmTabContent.className = 'modal-body tab-content p-0';
+selectorTargets['#farmModal .nav-tabs'] = farmTabList;
+selectorTargets['#farmModal .tab-content'] = farmTabContent;
 
 // middle-top column the panel attaches to, in the game's own order
 const topColumn = makeElement('div');
@@ -1396,4 +1623,569 @@ console.log('--- auto mining ---');
 }
 
 console.log(failures ? failures + ' FAILURE(S) (auto mining)' : 'auto mining checks passed');
+if (failures) process.exitCode = 1;
+
+// --- auto farm ------------------------------------------------------------
+console.log('');
+console.log('--- auto farm ---');
+
+const farmTick = () => farmHandlers.forEach((handler) => handler());
+const refresh = () => refreshHandlers.forEach((handler) => handler());
+const pick = (select, value) => {
+    select.value = String(value);
+    (select.listeners.change || []).forEach((handler) => handler());
+};
+const press = (button) => (button.listeners.click || []).forEach((handler) => handler());
+const planted = () => farming.plotList
+    .map((plot, index) => (plot.isEmpty() ? null : index))
+    .filter((index) => index !== null);
+const ripenAll = () => farming.plotList.forEach((plot) => {
+    if (!plot.isEmpty()) plot._stage = PlotStage.Berry;
+});
+const optionLabels = (select) => select.children.map((option) => option.textContent);
+const goal = (mode) => press(document.getElementById('helperFarmGoal-' + mode));
+// Shown unless it or something holding it is hidden. Only display:none with
+// !important counts: the rows are d-flex, which beats anything weaker.
+const isShown = (id) => {
+    let element = document.getElementById(id);
+    while (element) {
+        if (element.style.display === 'none' && element.style.priorities.display === 'important') return false;
+        element = element.parentNode;
+    }
+    return true;
+};
+const FARM_ROW_IDS = ['helperFarmSingleBerry', 'helperFarmSetup', 'helperFarmLayoutFormation', 'helperFarmLayoutBerry',
+    'helperFarmSweet', 'helperFarmSpins', 'helperFarmMutationBerry', 'helperFarmMutationFormation'];
+const shownRows = () => FARM_ROW_IDS.filter(isShown).map((id) => id.replace('helperFarm', '')).join(',') || 'none';
+const farmPreviewCells = () => {
+    const cells = [];
+    const walk = (element) => {
+        if (element.tagName === 'TD') cells.push(element);
+        element.children.forEach(walk);
+    };
+    walk(document.getElementById('helperFarmView'));
+    return cells;
+};
+const drawnBerries = () => farmPreviewCells().map((cell) => {
+    const image = cell.children.find((child) => child.tagName === 'IMG');
+    return image && image.style.display !== 'none' ? image.alt : '.';
+});
+const counted = (names) => names.reduce((totals, name) => {
+    if (name !== '.') totals[name] = (totals[name] ?? 0) + 1;
+    return totals;
+}, {});
+const stopIfRunning = () => {
+    if (document.getElementById('helperFarmToggle')?.textContent === 'Stop') press(document.getElementById('helperFarmToggle'));
+};
+
+{
+    const singleSelect = document.getElementById('helperFarmSingleBerry');
+    const presetSelect = document.getElementById('helperFarmSetup');
+    const formationSelect = document.getElementById('helperFarmLayoutFormation');
+    const targetSelect = document.getElementById('helperFarmLayoutBerry');
+    const mutationBerrySelect = document.getElementById('helperFarmMutationBerry');
+    const mutationSelect = document.getElementById('helperFarmMutationFormation');
+    const sweetSelect = document.getElementById('helperFarmSweet');
+    const spinsInput = document.getElementById('helperFarmSpins');
+    const toggleButton = document.getElementById('helperFarmToggle');
+    const plantButton = document.getElementById('helperFarmPlant');
+    const replantButton = document.getElementById('helperFarmReplant');
+    const catchButton = document.getElementById('helperFarmCatch');
+    const status = document.getElementById('helperFarmStatus');
+
+    if (!singleSelect || !toggleButton) {
+        fail('no Auto tab in the farm modal');
+    } else {
+        const tabLinks = farmTabList.children.map((child) => child.textContent);
+        console.log('  farm tabs         -> ' + tabLinks.filter(Boolean).join(', '));
+        if (tabLinks[tabLinks.length - 2] !== 'Auto') fail('the Auto tab is not the last tab: ' + tabLinks.join(','));
+
+        // Square plots of one fixed size, whatever they hold, centred; buttons to the right.
+        const cells = farmPreviewCells();
+        const previewTable = cells[0]?.parentNode?.parentNode?.parentNode;
+        if (!previewTable?.classList.contains('mx-auto')) fail('the preview grid is not centred');
+        if (!toggleButton.parentNode.classList.contains('justify-content-end')) fail('the buttons are not kept to the right');
+        const sizes = [...new Set(cells.map((cell) => cell.style.width + 'x' + cell.style.height))];
+        console.log('  preview cells     -> ' + cells.length + ' at ' + sizes.join(', '));
+        if (cells.length !== 25) fail('the preview is not a 5x5 grid: ' + cells.length);
+        if (sizes.length !== 1 || !/^(\d+px)x\1$/.test(sizes[0])) fail('preview plots are not one fixed square size: ' + sizes.join(','));
+
+        // Goals are tabs, each opening a panel with only its own choices.
+        const goalTabs = ['single', 'layout', 'alcremie', 'mutation', 'farmPoints']
+            .map((mode) => document.getElementById('helperFarmGoal-' + mode))
+            .filter(Boolean);
+        const activeGoal = () => goalTabs.find((link) => link.classList.contains('active'))?.textContent;
+        console.log('  goal tabs         -> ' + goalTabs.map((link) => link.textContent).join(', ') + ' (active ' + activeGoal() + ')');
+        if (goalTabs.length !== 4) fail('wants four goal tabs, Farm Points gone: ' + goalTabs.map((link) => link.textContent).join(','));
+        if (activeGoal() !== 'Farm a berry') fail('"Farm a berry" is not the goal a first visit gets');
+        const expectedRows = {
+            single: 'SingleBerry', layout: 'Setup,LayoutFormation,LayoutBerry', alcremie: 'Sweet,Spins', mutation: 'MutationBerry,MutationFormation',
+        };
+        Object.keys(expectedRows).forEach((mode) => {
+            goal(mode);
+            if (mode === 'layout') pick(presetSelect, 'harvest');
+            refresh();
+            console.log('  ' + (mode + ' panel').padEnd(18) + '-> ' + shownRows());
+            if (shownRows() !== expectedRows[mode]) fail(mode + ' shows ' + shownRows() + ', wants ' + expectedRows[mode]);
+        });
+        // A setup with no room for the player's berry shows no berry row at all.
+        goal('layout');
+        pick(presetSelect, 'evGains');
+        refresh();
+        console.log('  EV Gains panel    -> ' + shownRows());
+        if (isShown('helperFarmLayoutBerry')) fail('EV Gains shows a berry row it has no use for');
+
+        // Farm a berry: every plot, picked when ripe and planted again.
+        resetFarm();
+        goal('single');
+        pick(singleSelect, BerryType.Cheri);
+        press(toggleButton);
+        farmTick();
+        console.log('  farm Cheri        -> ' + planted().length + ' plots, "' + status.textContent + '"');
+        if (planted().length !== 25) fail('did not fill every plot: ' + farmActions.join(','));
+        farmActions.length = 0;
+        farming.plotList[7]._stage = PlotStage.Berry;
+        farmTick();
+        farmTick();
+        console.log('  one ripe          -> ' + farmActions.join(', '));
+        if (farmActions.join(',') !== 'harvest 7 Cheri,plant 7 Cheri') fail('did not harvest and replant: ' + farmActions.join(','));
+
+        // Browsing other goals while it runs changes nothing until Stop and Start.
+        goal('layout');
+        pick(presetSelect, 'harvest');
+        pick(formationSelect, 'Passho + Petaya');
+        pick(targetSelect, BerryType.Aguav);
+        goal('single');
+        pick(singleSelect, BerryType.Chesto);
+        goal('layout');
+        refresh();
+        farmActions.length = 0;
+        farming.plotList[8]._stage = PlotStage.Berry;
+        farmTick();
+        farmTick();
+        const running = JSON.parse(storage.get(PREFERENCES_KEY)).farmRun;
+        console.log('  tabs changed      -> ' + farmActions.join(', ') + ', grid ' + JSON.stringify(counted(drawnBerries())));
+        console.log('                       "' + status.textContent + '"');
+        if (farmActions.join(',') !== 'harvest 8 Cheri,plant 8 Cheri') fail('a tab change reached the running farm: ' + farmActions.join(','));
+        if (counted(drawnBerries()).Cheri !== 25) fail('the grid stopped showing the run: ' + JSON.stringify(counted(drawnBerries())));
+        if (!status.textContent.includes('Stop, then Start')) fail('did not say how to switch: ' + status.textContent);
+        if (running?.mode !== 'single' || running?.singleBerry !== BerryType.Cheri) fail('the run was not saved as started: ' + JSON.stringify(running));
+
+        // Stop and Start, and the setup picked in the tab takes over.
+        press(toggleButton);
+        resetFarm();
+        press(toggleButton);
+        farmTick();
+        console.log('  stop, start       -> ' + farmActions.join(', '));
+        if (farmActions.join(',') !== 'plant 0 Petaya') fail('Start did not plant the setup picked in the tab: ' + farmActions.join(','));
+        press(toggleButton);
+        goal('single');
+        pick(singleSelect, BerryType.Cheri);
+
+        // Layout: the setups the brief names, offered while their berries are unlocked.
+        goal('layout');
+        refresh();
+        console.log('  setups            -> ' + optionLabels(presetSelect).join(', '));
+        ['Harvest', 'Wacan-Passho Handoff', 'Wandering Pokémon', 'Roaming Pokémon', 'Egg Step Gain', 'EV Gains', 'Colbur Nonsense', 'Infinite Farm']
+            .forEach((label) => { if (!optionLabels(presetSelect).includes(label)) fail('setup missing: ' + label); });
+        farming.unlockedBerries[BerryType.Roseli](false);
+        refresh();
+        if (optionLabels(presetSelect).includes('Wandering Pokémon')) fail('offered Wandering Pokémon without Roseli');
+        farming.unlockedBerries[BerryType.Roseli](true);
+
+        // Harvest: the slowest berry in the formation goes in first.
+        resetFarm();
+        pick(presetSelect, 'harvest');
+        pick(formationSelect, 'Passho + Petaya');
+        pick(targetSelect, BerryType.Aguav);
+        refresh();
+        console.log('  harvest preview   -> ' + JSON.stringify(counted(drawnBerries())));
+        press(toggleButton);
+        farmTick();
+        console.log('  harvest, 1st tick -> ' + farmActions.join(', '));
+        if (farmActions.join(',') !== 'plant 0 Petaya') fail('did not plant the slowest berry alone: ' + farmActions.join(','));
+        press(toggleButton);
+
+        // Setups are only started with enough of their own berries.
+        resetFarm();
+        farming.berryInventory[BerryType.Passho](3);
+        refresh();
+        console.log('  3 Passho          -> button ' + (toggleButton.disabled ? 'off' : 'on') + ', "' + status.textContent + '"');
+        if (!toggleButton.disabled || !status.textContent.includes('Passho 3/14')) fail('started short of Passho: ' + status.textContent);
+        farming.berryInventory[BerryType.Passho](1000);
+
+        // Wanderers: a parasite attractor gets the Babiri formations, others do not.
+        pick(presetSelect, 'wandering');
+        pick(targetSelect, BerryType.Passho);
+        refresh();
+        const plainFormations = optionLabels(formationSelect);
+        pick(targetSelect, BerryType.Kebia);
+        refresh();
+        const parasiteFormations = optionLabels(formationSelect);
+        console.log('  wanderers, Passho -> ' + plainFormations.join(' / '));
+        console.log('  wanderers, Kebia  -> ' + parasiteFormations.join(' / '));
+        if (plainFormations.some((label) => label.includes('Babiri'))) fail('offered Babiri formations for Passho');
+        if (!parasiteFormations.length || parasiteFormations.some((label) => !label.includes('Babiri'))) fail('Kebia was not kept to the Babiri formations');
+
+        // Infinite Farm: the aura to keep, from the berries whose aura reaches past the farm.
+        pick(presetSelect, 'infinite');
+        refresh();
+        const auraChoices = optionLabels(targetSelect);
+        console.log('  infinite auras    -> ' + auraChoices.join(', '));
+        if (!auraChoices.includes('Chople — egg steps')) fail('Chople is not offered as an aura: ' + auraChoices.join(','));
+        if (auraChoices.some((label) => /^(Chilan|Micle|Lum|Passho)/.test(label))) fail('offered a berry whose aura is not worth keeping');
+
+        // Held berries are picked just before they wither, not while they are only ripe.
+        resetFarm();
+        pick(presetSelect, 'evGains');
+        pick(formationSelect, 'Rowap + Lum');
+        press(toggleButton);
+        farmTick();
+        ripenAll();
+        farmActions.length = 0;
+        farmTick();
+        if (farmActions.some((action) => action.startsWith('harvest'))) fail('harvested a held plot that is only ripe: ' + farmActions.join(','));
+        // Rowap goes in first; Lum waits its turn, being the quicker grower.
+        farming.plotList[0]._witherIn = 5;
+        farmTick();
+        farmTick();
+        console.log('  about to wither   -> ' + farmActions.join(', '));
+        if (farmActions[0] !== 'harvest 0 Rowap' || farmActions[1] !== 'plant 0 Rowap') fail('did not pick and replant a plot about to wither: ' + farmActions.join(','));
+        stopIfRunning();
+
+        // Replant off: each plot planted once, picked, left empty, and the run ends.
+        resetFarm();
+        goal('single');
+        pick(singleSelect, BerryType.Cheri);
+        press(replantButton);
+        press(toggleButton);
+        farmTick();
+        ripenAll();
+        farmActions.length = 0;
+        const soundsBefore = doneSoundsPlayed;
+        farmTick();
+        farmTick();
+        console.log('  replant off       -> ' + planted().length + ' left planted, BUTTON "' + toggleButton.textContent + '"');
+        if (planted().length) fail('replanted with replanting off');
+        if (toggleButton.textContent !== 'Start' || doneSoundsPlayed === soundsBefore) fail('did not finish when every plot was picked');
+        press(replantButton);
+
+        // Wanderers are caught whether or not a layout is running, until turned off.
+        stopIfRunning();
+        resetFarm();
+        farming.plotList[3].wanderer = 'Scyther';
+        farmTick();
+        console.log('  wanderer          -> ' + farmActions.join(', ') + ' (' + catchButton.textContent + ')');
+        if (farmActions[0] !== 'catch 3 Scyther') fail('did not catch a wanderer');
+        press(catchButton);
+        farmActions.length = 0;
+        farming.plotList[3].wanderer = 'Pineco';
+        farmTick();
+        if (farmActions.length) fail('caught a wanderer with catching off');
+        press(catchButton);
+        farming.plotList[3].wanderer = null;
+
+        // Mutation: one list of formations, across every locked berry the game allows.
+        stopIfRunning();
+        resetFarm();
+        farming.unlockedBerries[BerryType.Kee](false);
+        farming.unlockedBerries[BerryType.Coba](false);
+        farming.unlockedBerries[BerryType.Enigma](false);
+        goal('mutation');
+        refresh();
+        const mutationBerries = optionLabels(mutationBerrySelect);
+        console.log('  mutation berries  -> ' + mutationBerries.join(', '));
+        if (mutationBerries.join(',') !== 'Kee,Enigma') fail('wants the locked berries with a formation, Kee and Enigma: ' + mutationBerries.join(','));
+        pick(mutationBerrySelect, BerryType.Kee);
+        refresh();
+        const keeFormations = optionLabels(mutationSelect);
+        console.log('  Kee formations    -> ' + keeFormations.join(' / '));
+        if (keeFormations.join(',') !== 'Kee Mutation,Kee Mutation w/ Kebia') fail('Kee\'s wiki formations are not its list: ' + keeFormations.join(','));
+
+        // Enigma: the four berries the game asks of this player, on all four sides.
+        pick(mutationBerrySelect, BerryType.Enigma);
+        refresh();
+        const enigmaLabel = optionLabels(mutationSelect)[0];
+        console.log('  Enigma formation  -> ' + enigmaLabel);
+        if (enigmaLabel !== 'Pomeg north, Kelpsy west, Qualot east, Hondew south') fail('Enigma\'s berries were not shown: ' + enigmaLabel);
+        const enigmaDrawn = drawnBerries();
+        const enigmaSites = farmPreviewCells().map((cell, index) => (cell.style.backgroundColor ? index : null)).filter((index) => index !== null);
+        const sidesOk = enigmaSites.length > 0 && enigmaSites.every((site) => enigmaDrawn[site - 5] === 'Pomeg'
+            && enigmaDrawn[site - 1] === 'Kelpsy' && enigmaDrawn[site + 1] === 'Qualot' && enigmaDrawn[site + 5] === 'Hondew');
+        console.log('  enigma sites      -> plots ' + enigmaSites.join(', '));
+        if (!sidesOk) fail('an Enigma site lacks one of its four sides');
+
+        // Mulch: off, nothing goes down even on a ripe formation.
+        if (!isShown('helperFarmMulch')) fail('the mulch toggle is not in the Mutation panel');
+        pick(mutationBerrySelect, BerryType.Kee);
+        pick(mutationSelect, 'Kee Mutation');
+        resetFarm();
+        press(document.getElementById('helperFarmMulch'));
+        press(toggleButton);
+        farmTick();
+        ripenAll();
+        farmTick();
+        if (farmActions.some((action) => action.startsWith('mulch'))) fail('mulched with mulching turned off: ' + farmActions.join(','));
+        press(toggleButton);
+        press(document.getElementById('helperFarmMulch'));
+
+        // Mulch: one at a time on the formation's sites, once the whole formation is ripe.
+        pick(mutationBerrySelect, BerryType.Kee);
+        pick(mutationSelect, 'Kee Mutation');
+        resetFarm();
+        press(toggleButton);
+        farmTick();
+        if (farmActions.some((action) => action.startsWith('mulch'))) fail('mulched before the formation was ripe');
+        ripenAll();
+        farmActions.length = 0;
+        farmTick();
+        const mulched = farmActions.filter((action) => action.startsWith('mulch'));
+        console.log('  kee ripe          -> ' + mulched.length + ' plots mulched, ' + (mulched[0] || 'none'));
+        if (mulched.length !== 17 || mulched.some((action) => !/Surprise x1$/.test(action))) fail('did not put one Surprise Mulch on each of the 17 sites');
+        farmActions.length = 0;
+        farmTick();
+        if (farmActions.some((action) => action.startsWith('mulch'))) fail('mulched over mulch that has not run out');
+        farming.plotList.forEach((plot) => { plot.mulch = -1; });
+        farming.mulchList[MulchType.Surprise_Mulch](0);
+        farmTick();
+        if (!farmActions.some((action) => /Amaze x1$/.test(action))) fail('did not fall back to Amaze Mulch: ' + farmActions.join(','));
+        farming.mulchList[MulchType.Surprise_Mulch](100);
+
+        // Any other mutation pauses the mulch, and the run waits for it to go.
+        farming.plotList.forEach((plot) => { plot.mulch = -1; });
+        Object.assign(farming.plotList[1], { berry: BerryType.Kasib, _stage: PlotStage.Sprout });
+        farmActions.length = 0;
+        farmTick();
+        if (farmActions.length) fail('touched the farm with a stray berry and removal off: ' + farmActions.join(','));
+        // The toggle shovels it; once ripe, it is harvested rather than shovelled.
+        const strayToggle = document.getElementById('helperFarmRemoveStray');
+        if (!isShown('helperFarmRemoveStray')) fail('the stray toggle is not in the Mutation panel');
+        press(strayToggle);
+        farming.shovelAmt(0);
+        farmTick();
+        if (farmActions.length) fail('acted on an unripe stray with no shovels: ' + farmActions.join(','));
+        farming.plotList[1]._stage = PlotStage.Berry;
+        farmTick();
+        console.log('  stray, no shovel  -> ' + farmActions.join(', '));
+        if (farmActions[0] !== 'harvest 1 Kasib') fail('did not harvest the stray once it was ripe: ' + farmActions.join(','));
+        farming.shovelAmt(10);
+        farmTick();
+        if (!farmActions.some((action) => action.startsWith('mulch'))) fail('did not mulch again once the stray was gone');
+        press(strayToggle);
+
+        // The berry appearing ends the run, even with another berry picked in the tab.
+        pick(mutationBerrySelect, BerryType.Enigma);
+        farming.unlockedBerries[BerryType.Kee](true);
+        const soundsAtUnlock = doneSoundsPlayed;
+        farmTick();
+        console.log('  Kee unlocked      -> BUTTON "' + toggleButton.textContent + '", sounds ' + (doneSoundsPlayed - soundsAtUnlock));
+        if (toggleButton.textContent !== 'Start' || doneSoundsPlayed === soundsAtUnlock) fail('kept going after Kee unlocked');
+        farming.unlockedBerries[BerryType.Coba](true);
+        farming.unlockedBerries[BerryType.Enigma](true);
+
+        // Alcremie: one sweet, or every sweet.
+        resetFarm();
+        goal('alcremie');
+        refresh();
+        console.log('  sweets            -> ' + optionLabels(sweetSelect).join(', '));
+        if (optionLabels(sweetSelect).join(',') !== 'Every sweet,' + ALCREMIE_SWEETS.join(',')) fail('the sweets on offer are wrong');
+        [BerryType.Haban, BerryType.Roseli, BerryType.Lansat, BerryType.Figy].forEach((berry) => farming.berryInventory[berry](10));
+        pick(sweetSelect, 1);
+        pick(spinsInput, 20);
+        refresh();
+        console.log('  Love Sweet        -> "' + status.textContent + '"');
+        if (!/^(Haban|Roseli|Lansat)/.test(status.textContent)) fail('worked on a berry Love Sweet does not need: ' + status.textContent);
+        pick(sweetSelect, 4);
+        refresh();
+        console.log('  Flower Sweet      -> "' + status.textContent + '"');
+        if (!/^(Figy|Iapapa|Liechi)/.test(status.textContent)) fail('worked on a berry Flower Sweet does not need: ' + status.textContent);
+        [BerryType.Haban, BerryType.Roseli, BerryType.Lansat, BerryType.Figy].forEach((berry) => farming.berryInventory[berry](1000));
+        pick(sweetSelect, -1);
+
+        // Safe-locked plots are the player's own call.
+        resetFarm();
+        goal('single');
+        pick(singleSelect, BerryType.Cheri);
+        farming.plotList[4].isSafeLocked = true;
+        press(toggleButton);
+        farmTick();
+        console.log('  safe-locked plot  -> ' + planted().length + ' plots');
+        if (!farming.plotList[4].isEmpty()) fail('planted in a safe-locked plot');
+        press(toggleButton);
+
+        // The choices survive a reload.
+        refresh();
+        const saved = JSON.parse(storage.get(PREFERENCES_KEY));
+        const wanted = { farmMode: 'single', farmSingleBerry: BerryType.Cheri, isFarmReplanting: true, isWandererCatching: true, alcremieSweet: -1 };
+        Object.keys(wanted).forEach((key) => {
+            if (saved[key] !== wanted[key]) fail(key + ' was saved as ' + JSON.stringify(saved[key]));
+        });
+    }
+}
+
+console.log(failures ? failures + ' FAILURE(S) (auto farm)' : 'auto farm checks passed');
+if (failures) process.exitCode = 1;
+
+// --- real save ------------------------------------------------------------
+// The newest export in test/, so dropping in a fresh one is all it takes. It is
+// gitignored, so this section is skipped, not failed, where there is none.
+console.log('');
+console.log('--- real save ---');
+{
+    const path = require('path');
+    const saveDirectory = path.join(__dirname, 'test');
+    const saveName = fs.existsSync(saveDirectory)
+        ? fs.readdirSync(saveDirectory)
+            .filter((name) => name.endsWith('.txt'))
+            .sort((left, right) => fs.statSync(path.join(saveDirectory, right)).mtimeMs
+                - fs.statSync(path.join(saveDirectory, left)).mtimeMs)[0]
+        : null;
+
+    if (!saveName) {
+        console.log('  no save in test/ — skipped');
+    } else {
+        const exported = JSON.parse(Buffer.from(fs.readFileSync(path.join(saveDirectory, saveName), 'utf8').trim(), 'base64').toString('utf8'));
+        const saved = exported.save;
+        console.log('  ' + saveName);
+
+        const berrySelect = document.getElementById('helperFarmMutationBerry');
+        const formationSelect = document.getElementById('helperFarmMutationFormation');
+        const sweetSelect = document.getElementById('helperFarmSweet');
+        const spinsInput = document.getElementById('helperFarmSpins');
+        const toggleButton = document.getElementById('helperFarmToggle');
+        const status = document.getElementById('helperFarmStatus');
+
+        // The farm as the save has it.
+        stopIfRunning();
+        resetFarm();
+        saved.farming.berryInventory.forEach((amount, berry) => farming.berryInventory[berry](amount));
+        saved.farming.unlockedBerries.forEach((isUnlocked, berry) => farming.unlockedBerries[berry](!!isUnlocked));
+        saved.farming.mulchList.forEach((amount, mulch) => farming.mulchList[mulch]?.(amount));
+        farming.shovelAmt(saved.farming.shovelAmt);
+        saved.farming.plotList.forEach((plot, index) => {
+            Object.assign(farming.plotList[index], { isUnlocked: plot.isUnlocked, isSafeLocked: plot.isSafeLocked, berry: plot.berry });
+        });
+        const locked = BERRY_NAMES.filter((name) => !farming.unlockedBerries[BerryType[name]]());
+        console.log('  locked berries    -> ' + locked.join(', '));
+
+        // getReqs, as SeededRand and Farming.getGeneration have it: seeded from the
+        // trainer id, drawing from gen 3 and 4 less the parasites and Babiri.
+        let seededState = Math.abs(+exported.player.trainerId);
+        const seededNext = () => {
+            seededState ^= seededState << 13;
+            seededState ^= seededState >> 17;
+            seededState ^= seededState << 5;
+            seededState = Math.abs(seededState * 987654321) % (2 ** 32 - 1);
+            return seededState / (2 ** 32 - 1);
+        };
+        const enigmaPool = [];
+        for (let berry = 20; berry < 54; berry++) {
+            if (!['Occa', 'Kebia', 'Colbur', 'Babiri'].includes(BerryType[berry])) enigmaPool.push(berry);
+        }
+        enigmaReqs = [0, 1, 2, 3].map(() => enigmaPool[Math.floor(enigmaPool.length * seededNext())]);
+
+        // The mutations that make this save's locked berries, gated the way
+        // their unlocked getters gate them.
+        const questEnded = (name) => saved.quests.questLines.some((line) => line.name === name && line.state === 2);
+        const allUnlocked = (berries) => berries.every((berry) => farming.unlockedBerries[berry]());
+        farming.mutations = [
+            { mutatedBerry: BerryType.Kee, unlocked: allUnlocked([BerryType.Liechi, BerryType.Ganlon]) },
+            { mutatedBerry: BerryType.Maranga, unlocked: allUnlocked([BerryType.Salac, BerryType.Petaya]) },
+            { mutatedBerry: BerryType.Apicot, unlocked: allUnlocked([BerryType.Chilan]) && questEnded('A New World') },
+            { mutatedBerry: BerryType.Lansat, unlocked: allUnlocked([BerryType.Roseli]) && questEnded('A New World') },
+            { mutatedBerry: BerryType.Enigma, unlocked: allUnlocked(enigmaReqs) },
+            { mutatedBerry: BerryType.Hopo, unlocked: allUnlocked([BerryType.Lansat, BerryType.Apicot, BerryType.Micle,
+                BerryType.Custap, BerryType.Jaboca, BerryType.Rowap]) },
+        ];
+
+        goal('mutation');
+        refresh();
+        const offered = optionLabels(berrySelect);
+        console.log('  mutation berries  -> ' + offered.join(', '));
+        ['Kee', 'Maranga', 'Apicot', 'Lansat'].forEach((name) => {
+            if (!offered.includes(name)) fail('the save can mutate ' + name + ', but it was not offered');
+        });
+        if (offered.includes('Hopo')) fail('offered Hopo, whose field needs berries this save has not got');
+
+        // Each berry's formations, and whether the save can start them.
+        offered.forEach((name) => {
+            pick(berrySelect, BerryType[name]);
+            refresh();
+            optionLabels(formationSelect).forEach((label) => {
+                pick(formationSelect, label);
+                refresh();
+                console.log('  ' + (name + ': ' + label).slice(0, 60).padEnd(60) + ' -> ' + (toggleButton.disabled ? 'off' : 'on')
+                    + (toggleButton.disabled ? ', ' + status.textContent : ''));
+            });
+        });
+
+        // Kee: the wiki's formation fits the Liechi this save has.
+        pick(berrySelect, BerryType.Kee);
+        pick(formationSelect, 'Kee Mutation');
+        refresh();
+        if (toggleButton.disabled) fail('the wiki Kee formation was blocked: ' + status.textContent);
+
+        // Run it on this save's mulch and shovels. Mulch goes down only while the
+        // formation is whole, so any other mutation pauses it, and the toggle
+        // shovels the stray berry away so it can carry on.
+        const strayButton = document.getElementById('helperFarmRemoveStray');
+        const surpriseBefore = farming.mulchList[MulchType.Surprise_Mulch]();
+        const shovelsBefore = farming.shovelAmt();
+        resetFarm();
+        press(toggleButton);
+        farmTick();
+        ripenAll();
+        farmTick();
+        const firstMulch = farmActions.filter((action) => action.startsWith('mulch')).length;
+        console.log('  Kee run, ripe     -> ' + firstMulch + ' mulched, Surprise ' + surpriseBefore + ' -> ' + farming.mulchList[MulchType.Surprise_Mulch]());
+
+        farming.plotList.forEach((plot) => { plot.mulch = -1; });
+        Object.assign(farming.plotList[1], { berry: BerryType.Kasib, _stage: PlotStage.Sprout });
+        farmActions.length = 0;
+        farmTick();
+        refresh();
+        console.log('  stray Kasib       -> ' + (farmActions.join(', ') || 'nothing') + ', "' + status.textContent + '"');
+        if (farmActions.some((action) => action.startsWith('mulch'))) fail('kept mulching with a stray berry in the formation');
+        if (!status.textContent.includes('Kasib')) fail('did not say what paused the mulch: ' + status.textContent);
+
+        if (strayButton.textContent.endsWith('ON')) press(strayButton);
+        press(strayButton);
+        farmActions.length = 0;
+        farmTick();
+        farmTick();
+        console.log('  remove: ON        -> ' + farmActions.filter((action) => !action.startsWith('mulch')).join(', ')
+            + ', shovels ' + shovelsBefore + ' -> ' + farming.shovelAmt()
+            + ', ' + farmActions.filter((action) => action.startsWith('mulch')).length + ' mulched again');
+        if (!farmActions.includes('shovel 1 Kasib')) fail('the toggle did not shovel the stray Kasib: ' + farmActions.join(','));
+        if (farming.shovelAmt() !== shovelsBefore - 1) fail('removing one stray used ' + (shovelsBefore - farming.shovelAmt()) + ' shovels');
+        press(strayButton);
+
+        // With mulching off, the ripe formation is left as it is.
+        const mulchButton = document.getElementById('helperFarmMulch');
+        press(mulchButton);
+        farming.plotList.forEach((plot) => { plot.mulch = -1; });
+        const surpriseNow = farming.mulchList[MulchType.Surprise_Mulch]();
+        farmActions.length = 0;
+        farmTick();
+        console.log('  mulch: OFF        -> ' + (farmActions.join(', ') || 'nothing') + ', Surprise ' + surpriseNow + ' -> '
+            + farming.mulchList[MulchType.Surprise_Mulch]());
+        if (farmActions.some((action) => action.startsWith('mulch'))) fail('mulched with mulching turned off');
+        press(mulchButton);
+        stopIfRunning();
+        resetFarm();
+
+        goal('alcremie');
+        pick(spinsInput, 9);
+        [-1, 1, 4].forEach((sweet) => {
+            pick(sweetSelect, sweet);
+            refresh();
+            const name = sweet === -1 ? 'every sweet' : ALCREMIE_SWEETS[sweet].toLowerCase();
+            console.log('  ' + name.padEnd(17) + '-> button ' + (toggleButton.disabled ? 'off' : 'on') + ', "' + status.textContent + '"');
+            if (status.textContent.startsWith('Lansat')) fail('targeted Lansat, which this save has none of: ' + status.textContent);
+        });
+        pick(sweetSelect, -1);
+    }
+}
+
+console.log(failures ? failures + ' FAILURE(S) (real save)' : 'real save checks passed');
 if (failures) process.exitCode = 1;

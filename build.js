@@ -31,6 +31,7 @@ const MODULE_ORDER = [
     'crawler.js',
     'safari.js',
     'mining.js',
+    'farm.js',
     'hatchery.js',
     'quests.js',
     'bulk-selling.js',

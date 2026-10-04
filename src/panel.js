@@ -144,6 +144,7 @@
         refreshCrawlerControls();
         refreshHatcheryButton();
         refreshSafariButton();
+        refreshFarmTab();
         savePreferences();
     }
 

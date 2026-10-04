@@ -38,13 +38,38 @@ It walks by holding a direction and turning as it goes, the same way a held arro
 
 **Auto mining** — digs the Underground layer at the tools' own durability and click rate. Anything already showing is dug out first: each hit uses whichever of hammer, chisel or bomb takes the most layers off the exposed treasures themselves, so a two-tile item under one hammer beats the chisel's two layers on one tile. Only once nothing is exposed does it look for more, surveying when it can and otherwise bombing, which clears twenty layers a throw against the hammer's nine. The bomb is barred whenever every still-covered tile of some treasure is within its two layers, so the hit that finishes a treasure is always a hammer or chisel and its 7-in-8 destroy chance never applies. Discharges the Cell Battery whenever it is full, and never switches your selected tool. Runs whether the Underground window is open or not; turn the game's own restart arrow on to keep going after a layer is cleared.
 
+**Auto farm** — an Auto tab in the Farm modal. Each goal has its own tab, holding only the choices that goal needs. Below them the layout is drawn as a centred 5x5 grid of fixed square plots before anything is planted, each marked with when its berry goes in, with the buttons under it on the right. Once started it keeps the layout: harvesting and replanting the plots a setup produces from, and leaving alone the plots whose aura is the point until just before they wither, when it picks them — a berry and its Farm Points back, where withering gives nothing — and plants them again. Berries go in on a schedule rather than all at once, each waiting out the difference between its own growing time and the slowest berry in the layout, so the whole setup is ripe together — the thing the wiki's timing tables have you do by hand. A berry you have none of sets no pace. Safe-locked plots are never touched, and nothing is shovelled unless you press *Plant now*.
+
+Start takes a copy of what the tabs say, and the farm keeps to that copy until you stop it. Changing tabs or dropdowns while it runs only chooses what the next Start plants: the grid goes on showing the running farm, and the status says to stop and start again when the tabs now pick something different. *Plant now* acts on the running farm too. The copy is saved with your settings, so a reload carries on with the same run.
+
+*Replant* turns the replanting off: each plot is planted once, picked when it is done, and left empty, and the run ends with a sound when the last one is picked. *Catch wanderers* catches wandering Pokémon as clicking them would, with your own Poké Ball filters choosing the ball — whether or not a goal is running. Both are on unless you turn them off.
+
+It will not start without enough of the berries the setup is built on. Those are the plots it holds rather than harvests — a setup's auras and a mutation's requirements only work once every one of them is filled, and nothing in the layout ever harvests one back. Plots already holding the right berry count towards it, so a setup half planted by hand needs only the rest. The plots it does harvest pay for themselves, so one berry is enough to get those going: a Passho ring needs its fourteen Passho up front, the ten plots inside it need one of the target. Start says what it is short of until you have it.
+
+| Goal | What it does | What you pick |
+|---|---|---|
+| Farm a berry | plants one berry in every plot it can, harvests it ripe, plants it again | the berry |
+| Layout | plants one of the wiki's setups and keeps it | the setup, its formation, and a berry where the setup has room for one |
+| Alcremie | grows the berries the Battle Cafe charges for a sweet | the sweet, or every sweet, and spins per sweet |
+| Mutation | plants a formation for a berry you have not unlocked | the berry, then one of its formations |
+
+*Farm a berry* is the one to reach for when you just want the farm working: no auras, no schedule, nothing held back. It is the goal a first visit gets. Every berry gives back at least one per harvest, so any berry keeps its own plots going, and one that gives back more spreads to the empty ones. Something quick like Cheri also leaves the farm free to switch to another setup within half a minute.
+
+*Layout* offers the setups from the wiki's Setups page, each in the formations the wiki publishes Farm Simulator codes for: Harvest, the Wacan-Passho Handoff (pick the Wacan phase to grow, then the Passho phase to harvest), Wandering Pokémon, Roaming Pokémon, Egg Step Gain, EV Gains, Colbur Nonsense and Infinite Farm. A setup is offered once the berries it is built on are unlocked. The codes leave the player's berry out, so the plots they leave empty are where yours goes: the berry to harvest, the berry to grow, the berry to attract wanderers with, or the aura Infinite Farm keeps up — chosen from the berries whose aura reaches beyond the farm, each named by what it does. A parasite attractor gets the formations with Babiri around it; anything else gets the ones without.
+
+*Alcremie* reads the Battle Cafe's own price list for the sweet you pick, or for every sweet, multiplies it by the spins you ask for, and works on the berry that will take longest to grow the rest of — not the one you are shortest of, since a thousand Passho are quicker than a hundred Haban. It picks the harvest setup, or the handoff setup for berries that drop half a berry per harvest, and moves on when one is stocked. A berry you have none of — locked, or simply run out — cannot be planted, so it is skipped and named in the status instead; when nothing plantable is left short, it stops and says which berries still are.
+
+*Mutation* offers the berries you have not unlocked and the game would currently let you mutate, then the formations the wiki publishes for the one you pick — 67 formations across 56 berries, decoded from the Farm Simulator code the wiki publishes beside each one. The shaded plots in the preview are the ones the wiki marks as able to mutate. Nothing is harvested until a plot is about to wither, because a requirement only counts while it is ripe. Once the whole formation is ripe, each shaded plot gets one Surprise Mulch — Amaze Mulch when the Surprise runs out — and another as each runs out, until the berry appears; then it stops and plays a sound. Mulch put down earlier would run out before it could do anything. It also stops the moment anything else turns up in the formation — another mutation, or the Starf a shiny wanderer leaves — and the status names it. *Other mutations* in the Mutation tab removes such a berry so the mulch can carry on: harvested if it is ripe, otherwise shovelled, which costs a Berry Shovel; with none left it waits until the berry ripens. It is off unless you turn it on, and with it off the stray berry is left where it is. *Mulch* turns the mulching off altogether; it is on unless you turn it off.
+
+Enigma has no formation on the wiki, because the four berries it wants are different for every player. The game works them out from your trainer id, and so does the helper, by asking the game: Enigma's one formation names your four, north, west, east and south, and lays them around as many plots as fit without one site's berries breaking another's.
+
 **Underground bulk selling** — sell every unlocked item of a value type from the Treasures tab. Sell-locked items are left alone. Diamonds report what actually landed in the wallet, bonuses included.
 
 The auto clicker, frontier restart and auto mining sit side by side in the Helper card, with a line between them. They work like the Poke Balls filters: right click one (or long press on mobile) to turn it on or off, and one that is off is greyed out. Hover the `?` button on the card to see the hotkeys.
 
 Hotkeys: `J` crawler, `V` safari crawler (only with the Safari Zone open; on the entrance screen it pays and starts), `N` auto clicker, `X` auto mining, `G` fill hatchery.
 
-Your settings are remembered after a reload: the auto clicker, frontier restart, auto mining and hatchery auto-fill toggles, the crawler mode, attempt count and chest table, and the number of safari runs. They are kept in your browser's localStorage, not in your game save. A crawler or safari run that was in progress when you reloaded does not start again.
+Your settings are remembered after a reload: the auto clicker, frontier restart, auto mining, auto farm and hatchery auto-fill toggles, the crawler mode, attempt count and chest table, the number of safari runs, and the farm goal with its setup, berry and formation. They are kept in your browser's localStorage, not in your game save. A crawler or safari run that was in progress when you reloaded does not start again.
 
 ## Development
 
@@ -56,7 +81,11 @@ node panel-render.test.js pokeclicker-helper.user.js  # test
 
 Edit `src/`, never the bundle. Bump `@version` in `src/header.txt` or managers will not update.
 
+Put a save export in `test/` and the test also runs the farm against it — the newest file there, by modified time. Exports are gitignored; nothing in `test/` is ever committed.
+
 ## Planned
 
 - **Auto quest completion**
-- **Auto farm setups** — plant a saved berry plot layout in one click, for mutations and harvests
+- **Farm formations for the berries the wiki skips** — Yache, Coba, Payapa, Tanga and Hopo have no published formation, so the Mutation goal does not offer them
+- **Every mutation, filtered by acquired** — offer the mutations for berries you already have too, not only the ones you have not unlocked, with a filter between acquired and not acquired berries
+- **Automatic Wacan-Passho handoff** — switch from the Wacan phase to the Passho phase at the right moment, instead of leaving it to you

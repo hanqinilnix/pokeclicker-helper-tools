@@ -13,6 +13,8 @@
     const MINING_INTERVAL_MS = 50;
     // Under the 250ms safari step, so every tile is steered before it ends.
     const SAFARI_INTERVAL_MS = 60;
+    // Berries take minutes at best; this only has to beat the eye.
+    const FARM_INTERVAL_MS = 1000;
 
     // Only G J N V X Y Z are unbound by the game; see its HotkeySetting block.
     const CRAWLER_TOGGLE_KEY = 'j';
@@ -22,6 +24,8 @@
     const MINING_TOGGLE_KEY = 'x';
 
     const DEFAULT_DUNGEON_RUNS = 1;
+    // Nine spins uncover the nine Alcremie forms a sweet can produce.
+    const DEFAULT_ALCREMIE_SPINS = 9;
     const DEFAULT_SAFARI_RUNS = 1;
     // Costlier, not banned: a long enough detour loses to crossing grass.
     const SAFARI_ENCOUNTER_TILE_COST = 8;
@@ -32,6 +36,23 @@
         allChests: 'allChests',
         clearEnemies: 'clearEnemies',
     };
+
+    // What the farm is being driven towards; each picks its own layout.
+    const FarmMode = {
+        single: 'single',
+        layout: 'layout',
+        alcremie: 'alcremie',
+        mutation: 'mutation',
+    };
+
+    const FARM_MODE_LABELS = {
+        single: 'Farm a berry',
+        layout: 'Layout',
+        alcremie: 'Alcremie',
+        mutation: 'Mutation',
+    };
+
+    const DEFAULT_FARM_PRESET = 'harvest';
 
     const CRAWLER_MODE_LABELS = {
         bossRush: 'Boss rush',
@@ -58,9 +79,29 @@
     let isHatcheryAutoFillRunning = false;
     let isMiningRunning = false;
     let isSafariRunning = false;
+    let isFarmRunning = false;
+    // The choice Start copied; the keeper works from it, not from the tabs.
+    let farmRun = null;
+    let isFarmReplanting = true;
+    // Off by default: removing an unripe stray spends a Berry Shovel.
+    let isRemovingStrayBerries = false;
+    let isMulchingMutations = true;
+    // On by default: catching is what a click on a wanderer would do anyway.
+    let isWandererCatching = true;
     let safariRunsRequested = DEFAULT_SAFARI_RUNS;
     let safariRunsCompleted = 0;
     let crawlerMode = CrawlerMode.allChests;
+    // The one that needs no thought, so it is what a first visit gets.
+    let farmMode = FarmMode.single;
+    let farmPreset = DEFAULT_FARM_PRESET;
+    let farmTargetBerry = null;
+    let farmSingleBerry = null;
+    let farmLayoutFormation = null;
+    let farmMutationBerry = null;
+    let farmFormationLabel = null;
+    let alcremieSpinsWanted = DEFAULT_ALCREMIE_SPINS;
+    // -1 for every sweet, else an AlcremieSweet.
+    let alcremieSweet = -1;
     let dungeonRunsRequested = DEFAULT_DUNGEON_RUNS;
     // Attempts drive the stop condition; clears are only reported.
     let dungeonRunsAttempted = 0;
@@ -88,7 +129,22 @@
         isFrontierRestartRunning,
         isHatcheryAutoFillRunning,
         isMiningRunning,
+        isFarmRunning,
+        farmRun,
+        isFarmReplanting,
+        isRemovingStrayBerries,
+        isMulchingMutations,
+        isWandererCatching,
         crawlerMode,
+        farmMode,
+        farmPreset,
+        farmTargetBerry,
+        farmSingleBerry,
+        farmLayoutFormation,
+        farmMutationBerry,
+        farmFormationLabel,
+        alcremieSpinsWanted,
+        alcremieSweet,
         dungeonRunsRequested,
         safariRunsRequested,
         chestSettings,
@@ -137,8 +193,54 @@
         if (typeof stored.isMiningRunning === 'boolean') {
             isMiningRunning = stored.isMiningRunning;
         }
+        if (typeof stored.isFarmRunning === 'boolean') {
+            isFarmRunning = stored.isFarmRunning;
+        }
+        if (stored.farmRun && typeof stored.farmRun === 'object' && Object.values(FarmMode).includes(stored.farmRun.mode)) {
+            farmRun = stored.farmRun;
+        }
+        if (typeof stored.isFarmReplanting === 'boolean') {
+            isFarmReplanting = stored.isFarmReplanting;
+        }
+        if (typeof stored.isMulchingMutations === 'boolean') {
+            isMulchingMutations = stored.isMulchingMutations;
+        }
+        if (typeof stored.isRemovingStrayBerries === 'boolean') {
+            isRemovingStrayBerries = stored.isRemovingStrayBerries;
+        }
+        if (typeof stored.isWandererCatching === 'boolean') {
+            isWandererCatching = stored.isWandererCatching;
+        }
         if (Object.values(CrawlerMode).includes(stored.crawlerMode)) {
             crawlerMode = stored.crawlerMode;
+        }
+        if (Object.values(FarmMode).includes(stored.farmMode)) {
+            farmMode = stored.farmMode;
+        }
+        if (typeof stored.farmPreset === 'string') {
+            farmPreset = stored.farmPreset;
+        }
+        // Berry ids, not names: validated against the game only once it is loaded.
+        if (Number.isInteger(stored.farmTargetBerry)) {
+            farmTargetBerry = stored.farmTargetBerry;
+        }
+        if (Number.isInteger(stored.farmSingleBerry)) {
+            farmSingleBerry = stored.farmSingleBerry;
+        }
+        if (typeof stored.farmLayoutFormation === 'string') {
+            farmLayoutFormation = stored.farmLayoutFormation;
+        }
+        if (Number.isInteger(stored.alcremieSweet)) {
+            alcremieSweet = stored.alcremieSweet;
+        }
+        if (Number.isInteger(stored.farmMutationBerry)) {
+            farmMutationBerry = stored.farmMutationBerry;
+        }
+        if (typeof stored.farmFormationLabel === 'string') {
+            farmFormationLabel = stored.farmFormationLabel;
+        }
+        if (isPositiveInteger(stored.alcremieSpinsWanted)) {
+            alcremieSpinsWanted = stored.alcremieSpinsWanted;
         }
         if (isPositiveInteger(stored.dungeonRunsRequested)) {
             dungeonRunsRequested = stored.dungeonRunsRequested;
@@ -204,6 +306,38 @@
         input.value = String(value);
         input.style.width = '5.5rem';
         return input;
+    };
+
+    const buildSelect = (elementId) => {
+        const select = buildElement('select', 'form-control');
+        select.id = elementId;
+        return select;
+    };
+
+    // Rebuilt only when the choices themselves change, or a refresh would throw
+    // away whatever the player had just picked.
+    const fillSelect = (select, options, selectedValue) => {
+        const signature = options.map((option) => `${option.value}:${option.label}`).join('|');
+        if (select.getAttribute('data-signature') !== signature) {
+            select.setAttribute('data-signature', signature);
+            select.textContent = '';
+            options.forEach((option) => {
+                const element = buildElement('option', null, option.label);
+                element.value = String(option.value);
+                select.appendChild(element);
+            });
+        }
+        select.value = String(selectedValue);
+    };
+
+    // Rows are d-flex, whose display is !important, so a plain inline
+    // display:none loses to it; this one does not.
+    const setShown = (element, isShown) => {
+        if (isShown) {
+            element.style.removeProperty('display');
+        } else {
+            element.style.setProperty('display', 'none', 'important');
+        }
     };
 
     const buildRow = () => {

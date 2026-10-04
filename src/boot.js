@@ -61,7 +61,7 @@
         // Idempotent, so a retry cannot duplicate an earlier control.
         const isEverythingInserted = insertPanel()
             && insertHatcheryButton() && insertUndergroundSellButtons()
-            && insertSafariButton();
+            && insertSafariButton() && insertFarmTab();
         if (!isEverythingInserted) {
             setTimeout(boot, 500);
             return;
@@ -80,6 +80,7 @@
             { label: 'hatchery auto-fill', interval: HATCHERY_AUTO_FILL_INTERVAL_MS, run: hatcheryAutoFillTick },
             { label: 'auto safari', interval: SAFARI_INTERVAL_MS, run: safariTick },
             { label: 'auto mining', interval: MINING_INTERVAL_MS, run: miningTick },
+            { label: 'auto farm', interval: FARM_INTERVAL_MS, run: farmTick },
             { label: 'quest patch', interval: PANEL_REFRESH_INTERVAL_MS, run: installQuestPatch },
         ]);
         document.addEventListener('keydown', guardedTick('hotkey', handleKeyDown));
