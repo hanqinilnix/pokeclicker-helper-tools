@@ -860,14 +860,15 @@ if (!crawlerPanel) {
     collectPane(crawlerPanel);
     if (paneButtons.some((button) => !button.textContent.trim())) fail('blank button in the crawler panel');
     if (!paneButtons.some((button) => /crawler|Stop \(/i.test(button.textContent))) fail('no start/stop button');
-    const modeLabels = ['Boss rush', 'All chests', 'All enemies'];
+    const modeLabels = ['All chests', 'All enemies'];
     modeLabels.forEach((label) => {
-        if (!paneButtons.some((button) => button.textContent === label)) fail('missing mode button: ' + label);
+        if (!paneButtons.some((button) => button.textContent === label)) fail('missing goal toggle: ' + label);
     });
+    if (paneButtons.some((button) => button.textContent === 'Boss rush')) fail('boss rush is no longer a mode');
     const modeButtonsFound = paneButtons.filter((button) => modeLabels.includes(button.textContent));
-    if (new Set(modeButtonsFound.map((button) => button.parentNode)).size !== 1) fail('mode buttons are not in one group');
+    if (new Set(modeButtonsFound.map((button) => button.parentNode)).size !== 1) fail('goal toggles are not in one group');
 
-    // only the chest mode shows the priority table
+    // only the chest toggle shows the priority table
     // located independently: headerCells is declared further down
     const chestBlockOf = () => {
         let block = null;
@@ -877,14 +878,16 @@ if (!crawlerPanel) {
     };
     const clickMode = (label) => (paneButtons.find((button) => button.textContent === label).listeners.click || [])
         .forEach((handler) => handler());
-    console.log('  mode -> chest table');
-    modeLabels.forEach((label) => {
-        clickMode(label);
-        const shown = chestBlockOf().style.display !== 'none';
-        console.log('    ' + label.padEnd(12) + (shown ? 'shown' : 'hidden'));
-        if ((label === 'All chests') !== shown) fail(label + ': chest table visibility is wrong');
-    });
+    console.log('  toggles -> chest table');
+    const tableShown = () => chestBlockOf().style.display !== 'none';
+    if (!tableShown()) fail('chest table hidden with chests on by default');
+    clickMode('All enemies');
+    if (!tableShown()) fail('enemies toggle hid the chest table');
     clickMode('All chests');
+    if (tableShown()) fail('chest table shown with chests off');
+    clickMode('All enemies');
+    clickMode('All chests');
+    if (!tableShown()) fail('chest table hidden after chests back on');
 
     // rarity headers across the top of the chest table
     const headerCells = [];
@@ -937,15 +940,6 @@ if (!crawlerPanel) {
         fail('start button is not green: ' + startButton.className);
     }
 
-    // boss rush hides the chest table outright
-    const chestTable = headerCells[0] && headerCells[0].parentNode.parentNode.parentNode.parentNode;
-    const modeButton = (label) => paneButtons.find((button) => button.textContent === label);
-    (modeButton('Boss rush').listeners.click || []).forEach((handler) => handler());
-    console.log('  boss rush  -> chest block ' + (chestTable.style.display === 'none' ? 'hidden' : 'VISIBLE'));
-    if (chestTable.style.display !== 'none') fail('chest table still shown in boss rush');
-    (modeButton('All chests').listeners.click || []).forEach((handler) => handler());
-    console.log('  all chests -> chest block ' + (chestTable.style.display === 'none' ? 'HIDDEN' : 'visible'));
-    if (chestTable.style.display === 'none') fail('chest table hidden in all-chests mode');
 
     // visibility follows location, but never hides a running crawler
     console.log('');
@@ -1407,7 +1401,8 @@ console.log('--- saved preferences (save) ---');
 {
     const saved = JSON.parse(storage.get(PREFERENCES_KEY) || '{}');
     console.log('  ' + JSON.stringify(saved));
-    if (saved.crawlerMode !== 'allChests') fail('invalid saved crawler mode survived a save');
+    if (saved.isOpeningChests !== true || saved.isClearingEnemies !== false) fail('invalid saved crawler mode did not fall back to the defaults');
+    if ('crawlerMode' in saved) fail('the old crawler mode key was saved');
     if (saved.safariRunsRequested !== 2) fail('safari runs not saved');
     if (saved.chestSettings?.epic?.priority !== 1.5) fail('invalid saved priority survived a save');
     if (saved.isFrontierRestartRunning !== false) fail('frontier switch-off not saved');

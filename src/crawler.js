@@ -120,27 +120,25 @@
     const chestSettingFor = (tile) => chestSettings[tile.metadata?.tier] ?? UNKNOWN_CHEST_SETTING;
 
     // One rule for both targeting and the tile underfoot.
-    const wantsChest = (tile) => crawlerMode === CrawlerMode.allChests && chestSettingFor(tile).isEnabled;
+    const wantsChest = (tile) => isOpeningChests && chestSettingFor(tile).isEnabled;
+
+    // DungeonBattle rewrites a defeated enemy tile to empty.
+    const remainingEnemyTiles = (tiles) => (isClearingEnemies
+        ? tiles.filter((tile) => tile.type() === tileTypes().enemy)
+        : []);
 
     const pickTarget = (playerPosition) => {
         const tiles = currentFloorTiles();
 
-        if (crawlerMode === CrawlerMode.bossRush) {
-            return findFloorExit(tiles);
-        }
-
-        // DungeonBattle rewrites a defeated enemy tile to empty.
-        if (crawlerMode === CrawlerMode.clearEnemies) {
-            const enemyTiles = tiles.filter((tile) => tile.type() === tileTypes().enemy);
-            if (enemyTiles.length) {
-                const rankedEnemies = enemyTiles.map((enemyTile) => ({
-                    distance: findCheapestPath(playerPosition, enemyTile.position, false).distance,
-                    tile: enemyTile,
-                }));
-                rankedEnemies.sort((left, right) => left.distance - right.distance);
-                return rankedEnemies[0].tile;
-            }
-            return findFloorExit(tiles);
+        // Enemies go first: every chest opened makes the rest of them tougher.
+        const enemyTiles = remainingEnemyTiles(tiles);
+        if (enemyTiles.length) {
+            const rankedEnemies = enemyTiles.map((enemyTile) => ({
+                distance: findCheapestPath(playerPosition, enemyTile.position, false).distance,
+                tile: enemyTile,
+            }));
+            rankedEnemies.sort((left, right) => left.distance - right.distance);
+            return rankedEnemies[0].tile;
         }
 
         // Rarities switched off in the panel are not targets, and are left shut
@@ -227,10 +225,19 @@
         const standingType = standingTile.type();
 
         // Each chest opened adds 20% of base health to every later enemy and the
-        // boss, so only wanted ones are opened. Crossing the tile is still free.
-        const isInteractive = standingType === tileTypes().boss
-            || standingType === tileTypes().ladder
-            || (standingType === tileTypes().chest && wantsChest(standingTile));
+        // boss, so only wanted ones are opened, and only once enemies are gone.
+        // Crossing the tile is still free.
+        const playerPosition = DungeonRunner.map.playerPosition();
+        const targetTile = pickTarget(playerPosition);
+
+        // The exit is only used once it is the target, or a path across the boss
+        // tile would start the fight before the chests are open.
+        const isStandingOnTarget = targetTile?.position.x === playerPosition.x
+            && targetTile?.position.y === playerPosition.y;
+        const isInteractive = (isStandingOnTarget
+                && (standingType === tileTypes().boss || standingType === tileTypes().ladder))
+            || (standingType === tileTypes().chest && wantsChest(standingTile)
+                && !remainingEnemyTiles(currentFloorTiles()).length);
 
         if (isInteractive) {
             // Safe from the dungeonLeave branch: entrance is never interactive here.
@@ -238,8 +245,6 @@
             return false;
         }
 
-        const playerPosition = DungeonRunner.map.playerPosition();
-        const targetTile = pickTarget(playerPosition);
         if (!targetTile) {
             return false;
         }
@@ -247,7 +252,7 @@
         // Enemy hunting walks into fights on purpose, so the avoid-enemies
         // weighting would fight the target it was given.
         const { path } = findCheapestPath(playerPosition, targetTile.position,
-            crawlerMode !== CrawlerMode.clearEnemies);
+            targetTile.type() !== tileTypes().enemy);
         if (!path.length) {
             return false;
         }
@@ -342,7 +347,8 @@
         dungeonRunsCleared = 0;
         shouldStopAfterCurrentRun = false;
         isCrawlerRunning = true;
-        notify(`Crawling ${dungeonRunsRequested} dungeon${dungeonRunsRequested === 1 ? '' : 's'} — ${CRAWLER_MODE_LABELS[crawlerMode].toLowerCase()}`);
+        const goals = [isClearingEnemies && 'enemies', isOpeningChests && 'chests', 'boss'].filter(Boolean);
+        notify(`Crawling ${dungeonRunsRequested} dungeon${dungeonRunsRequested === 1 ? '' : 's'} — ${goals.join(', ')}`);
 
         // Standing in the town, so nothing would happen until the first run is
         // opened. Inside a dungeon already, the walking tick takes it from here.
@@ -387,22 +393,25 @@
         // saved order while hidden.
         const { panel, body } = buildCard(CRAWLER_PANEL_ID, CRAWLER_PANEL_BODY_ID, 'Dungeon Crawler', 'sortable');
 
-        const modeRow = buildRow();
-        const modeGroup = buildElement('div', 'btn-group btn-block');
-        const modeButtons = {};
-        Object.keys(CRAWLER_MODE_LABELS).forEach((mode) => {
-            const button = buildElement('button', 'btn', CRAWLER_MODE_LABELS[mode]);
-            button.addEventListener('click', () => {
-                crawlerMode = mode;
-                refreshPanel();
-            });
-            modeGroup.appendChild(button);
-            modeButtons[mode] = button;
+        // Independent toggles; the boss is always fought, so neither is a mode.
+        const goalRow = buildRow();
+        const goalGroup = buildElement('div', 'btn-group btn-block');
+        const enemiesButton = buildElement('button', 'btn', CRAWLER_ENEMIES_LABEL);
+        enemiesButton.addEventListener('click', () => {
+            isClearingEnemies = !isClearingEnemies;
+            refreshPanel();
         });
-        modeRow.appendChild(modeGroup);
-        body.appendChild(modeRow);
+        const chestsButton = buildElement('button', 'btn', CRAWLER_CHESTS_LABEL);
+        chestsButton.addEventListener('click', () => {
+            isOpeningChests = !isOpeningChests;
+            refreshPanel();
+        });
+        goalGroup.appendChild(enemiesButton);
+        goalGroup.appendChild(chestsButton);
+        goalRow.appendChild(goalGroup);
+        body.appendChild(goalRow);
 
-        // Hidden outside allChests, where nothing is collected.
+        // Hidden while chests are off, where nothing is collected.
         const chestBlock = buildElement('div', 'mb-2');
         // Five columns of inputs outrun a narrow card before the panel itself
         // wraps, so the table scrolls inside the block rather than the card.
@@ -478,7 +487,8 @@
         runsRow.appendChild(crawlerButton);
         body.appendChild(runsRow);
 
-        controlElements.modeButtons = modeButtons;
+        controlElements.enemiesButton = enemiesButton;
+        controlElements.chestsButton = chestsButton;
         controlElements.chestBlock = chestBlock;
         controlElements.chestControls = chestControls;
         controlElements.runsInput = runsInput;
@@ -497,12 +507,10 @@
         const shouldShow = isAtDungeon() || isCrawlerRunning;
         controlElements.crawlerPanel.style.display = shouldShow ? '' : 'none';
 
-        Object.keys(CRAWLER_MODE_LABELS).forEach((mode) => {
-            setButtonState(controlElements.modeButtons[mode], crawlerMode === mode, CRAWLER_MODE_LABELS[mode]);
-        });
+        setButtonState(controlElements.enemiesButton, isClearingEnemies, CRAWLER_ENEMIES_LABEL);
+        setButtonState(controlElements.chestsButton, isOpeningChests, CRAWLER_CHESTS_LABEL);
 
-        const chestsMatter = crawlerMode === CrawlerMode.allChests;
-        controlElements.chestBlock.style.display = chestsMatter ? '' : 'none';
+        controlElements.chestBlock.style.display = isOpeningChests ? '' : 'none';
         CHEST_RARITIES.forEach((rarity) => {
             const controls = controlElements.chestControls[rarity];
             // A rarity that is switched off has nothing to prioritise.

@@ -30,13 +30,6 @@
     // Costlier, not banned: a long enough detour loses to crossing grass.
     const SAFARI_ENCOUNTER_TILE_COST = 8;
 
-    // Three intents, kept apart rather than blended.
-    const CrawlerMode = {
-        bossRush: 'bossRush',
-        allChests: 'allChests',
-        clearEnemies: 'clearEnemies',
-    };
-
     // What the farm is being driven towards; each picks its own layout.
     const FarmMode = {
         single: 'single',
@@ -54,11 +47,8 @@
 
     const DEFAULT_FARM_PRESET = 'harvest';
 
-    const CRAWLER_MODE_LABELS = {
-        bossRush: 'Boss rush',
-        allChests: 'All chests',
-        clearEnemies: 'All enemies',
-    };
+    const CRAWLER_ENEMIES_LABEL = 'All enemies';
+    const CRAWLER_CHESTS_LABEL = 'All chests';
 
     // Distance is divided by priority, so higher pulls a rarity forward.
     const DEFAULT_CHEST_PRIORITIES = {
@@ -90,7 +80,9 @@
     let isWandererCatching = true;
     let safariRunsRequested = DEFAULT_SAFARI_RUNS;
     let safariRunsCompleted = 0;
-    let crawlerMode = CrawlerMode.allChests;
+    // Both off is a boss rush; the boss is fought either way.
+    let isClearingEnemies = false;
+    let isOpeningChests = true;
     // The one that needs no thought, so it is what a first visit gets.
     let farmMode = FarmMode.single;
     let farmPreset = DEFAULT_FARM_PRESET;
@@ -135,7 +127,8 @@
         isRemovingStrayBerries,
         isMulchingMutations,
         isWandererCatching,
-        crawlerMode,
+        isClearingEnemies,
+        isOpeningChests,
         farmMode,
         farmPreset,
         farmTargetBerry,
@@ -211,8 +204,20 @@
         if (typeof stored.isWandererCatching === 'boolean') {
             isWandererCatching = stored.isWandererCatching;
         }
-        if (Object.values(CrawlerMode).includes(stored.crawlerMode)) {
-            crawlerMode = stored.crawlerMode;
+        if (typeof stored.isClearingEnemies === 'boolean') {
+            isClearingEnemies = stored.isClearingEnemies;
+        }
+        if (typeof stored.isOpeningChests === 'boolean') {
+            isOpeningChests = stored.isOpeningChests;
+        }
+        // The old three-way mode, from before the two toggles.
+        if (typeof stored.isClearingEnemies !== 'boolean' && typeof stored.isOpeningChests !== 'boolean') {
+            if (stored.crawlerMode === 'bossRush') {
+                isOpeningChests = false;
+            } else if (stored.crawlerMode === 'clearEnemies') {
+                isClearingEnemies = true;
+                isOpeningChests = false;
+            }
         }
         if (Object.values(FarmMode).includes(stored.farmMode)) {
             farmMode = stored.farmMode;
