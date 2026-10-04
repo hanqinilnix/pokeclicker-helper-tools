@@ -19,14 +19,24 @@
     // a character indexing the legend, 'T' for the berry the player picks and
     // '.' for an empty plot, and harvested lists the characters the keeper
     // picks and replants rather than holds. The codes leave the player's berry
-    // out, so their empty plots are where it goes.
+    // out, so their empty plots are where it goes. A formation given as
+    // { around, edges } is built at runtime around the berry instead.
     const FARM_SETUPS = {
+        growth: {
+            label: 'Growth',
+            choice: 'Berry to grow',
+            formations: [
+                { label: 'Wacan around the berry', around: 'Wacan' },
+                { label: 'Wacan + Lum around the berry', around: 'Wacan', edges: 'Lum' },
+            ],
+        },
         harvest: {
             label: 'Harvest',
             choice: 'Berry to harvest',
             formations: [
                 ['Passho', [37], '00000|TTTTT|00000|TTTTT|00000', 'T'], // Passho
                 ['Passho + Petaya', [64, 37], '01111|TTTTT|11111|TTTTT|11111', 'T'], // Petaya, Passho
+                { label: 'Passho around the berry', around: 'Passho' },
             ],
         },
         handoff: {
@@ -133,7 +143,7 @@
         if (berry === null || berry === undefined) {
             return null;
         }
-        return { berry, harvest: (formation[3] ?? '').includes(cell) };
+        return { berry, harvest: (formation[3] ?? '').includes(cell), target: cell === FARM_TARGET };
     });
 
     const formationNeedsTarget = (formation) => formation[2].includes(FARM_TARGET);
@@ -142,7 +152,7 @@
 
     // A setup is offered once any of its formations can be planted at all.
     const availableSetups = () => Object.keys(FARM_SETUPS)
-        .filter((key) => FARM_SETUPS[key].formations.some(formationCanBePlanted));
+        .filter((key) => FARM_SETUPS[key].formations.some((formation) => formationCanBePlanted(resolveFormation(formation, null))));
 
     const isParasiteBerry = (berryType) => PARASITE_BERRY_NAMES.includes(berryName(berryType));
 
@@ -162,6 +172,38 @@
 
     // Wanderer formations come in pairs: Babiri around a parasite attractor, or
     // none, since Babiri also stops the mutations nothing else here wants.
+    // The plot the berry already grows in, so one that has just mutated in is
+    // grown where it stands rather than needing another from the bag.
+    const farmAnchorFor = (targetBerry) => {
+        const index = targetBerry === null || targetBerry === undefined
+            ? -1
+            : App.game.farming.plotList.findIndex((plot) => plot.isUnlocked && plot.berry === targetBerry);
+        return index === -1 ? Math.floor(FARM_PLOT_COUNT / 2) : index;
+    };
+
+    // { around, edges }: the berry in the middle, `around` in the eight plots
+    // touching it, `edges` two plots out in a straight line, clipped to the farm.
+    const resolveFormation = (formation, targetBerry) => {
+        if (Array.isArray(formation)) {
+            return formation;
+        }
+        const anchor = farmAnchorFor(targetBerry);
+        const legend = [BerryType[formation.around]].concat(formation.edges ? [BerryType[formation.edges]] : []);
+        const cells = Array.from({ length: FARM_PLOT_COUNT }, (_, index) => {
+            const dx = Math.abs((index % FARM_WIDTH) - (anchor % FARM_WIDTH));
+            const dy = Math.abs(Math.floor(index / FARM_WIDTH) - Math.floor(anchor / FARM_WIDTH));
+            if (!dx && !dy) {
+                return FARM_TARGET;
+            }
+            if (dx <= 1 && dy <= 1) {
+                return '0';
+            }
+            return formation.edges && dx + dy === 2 && (!dx || !dy) ? '1' : '.';
+        });
+        const grid = [0, 5, 10, 15, 20].map((start) => cells.slice(start, start + FARM_WIDTH).join('')).join('|');
+        return [formation.label, legend, grid, FARM_TARGET];
+    };
+
     const layoutFormations = (setupKey, targetBerry) => {
         const setup = FARM_SETUPS[setupKey];
         if (!setup) {
@@ -169,6 +211,7 @@
         }
         const wantsBabiri = setupKey === 'wandering' && targetBerry !== null && isParasiteBerry(targetBerry);
         return setup.formations
+            .map((formation) => resolveFormation(formation, targetBerry))
             .filter(formationCanBePlanted)
             .filter((formation) => setupKey !== 'wandering' || formation[1].includes(BerryType.Babiri) === wantsBabiri);
     };
@@ -672,14 +715,16 @@
     // difference between its own growing time and the slowest one in the layout,
     // which is what the wiki's timing tables do by hand. A berry there is none of
     // sets no pace, or it would hold up the whole layout.
+    // The player's own berry stays out of it: it is what the setup is for, so it
+    // goes in at once and never holds the setup back.
     const plantingDelays = (layout) => {
         const seconds = layout.map((cell, index) => {
             const plot = farmPlot(index);
-            const isComing = cell && (!plot.isEmpty() || App.game.farming.hasBerry(cell.berry));
+            const isComing = cell && !cell.target && (!plot.isEmpty() || App.game.farming.hasBerry(cell.berry));
             return isComing ? ripeSeconds(cell.berry, plot) : 0;
         });
         const slowest = seconds.reduce((left, right) => Math.max(left, right), 0);
-        return { slowest, delays: seconds.map((value) => slowest - value) };
+        return { slowest, delays: seconds.map((value, index) => (layout[index]?.target ? 0 : slowest - value)) };
     };
 
     const isAboutToWither = (plot) => plot.stage() === PlotStage.Berry

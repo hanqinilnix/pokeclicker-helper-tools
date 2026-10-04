@@ -1665,6 +1665,7 @@ const drawnBerries = () => farmPreviewCells().map((cell) => {
     const image = cell.children.find((child) => child.tagName === 'IMG');
     return image && image.style.display !== 'none' ? image.alt : '.';
 });
+const farmPlotNoteFor = (index) => farmPreviewCells()[index].children.find((child) => child.tagName === 'DIV')?.textContent;
 const counted = (names) => names.reduce((totals, name) => {
     if (name !== '.') totals[name] = (totals[name] ?? 0) + 1;
     return totals;
@@ -1772,7 +1773,9 @@ const stopIfRunning = () => {
         press(toggleButton);
         farmTick();
         console.log('  stop, start       -> ' + farmActions.join(', '));
-        if (farmActions.join(',') !== 'plant 0 Petaya') fail('Start did not plant the setup picked in the tab: ' + farmActions.join(','));
+        if (!farmActions.includes('plant 0 Petaya') || farmActions.some((action) => action.endsWith('Cheri'))) {
+            fail('Start did not plant the setup picked in the tab: ' + farmActions.join(','));
+        }
         press(toggleButton);
         goal('single');
         pick(singleSelect, BerryType.Cheri);
@@ -1781,12 +1784,29 @@ const stopIfRunning = () => {
         goal('layout');
         refresh();
         console.log('  setups            -> ' + optionLabels(presetSelect).join(', '));
-        ['Harvest', 'Wacan-Passho Handoff', 'Wandering Pokémon', 'Roaming Pokémon', 'Egg Step Gain', 'EV Gains', 'Colbur Nonsense', 'Infinite Farm']
+        ['Growth', 'Harvest', 'Wacan-Passho Handoff', 'Wandering Pokémon', 'Roaming Pokémon', 'Egg Step Gain', 'EV Gains', 'Colbur Nonsense', 'Infinite Farm']
             .forEach((label) => { if (!optionLabels(presetSelect).includes(label)) fail('setup missing: ' + label); });
         farming.unlockedBerries[BerryType.Roseli](false);
         refresh();
         if (optionLabels(presetSelect).includes('Wandering Pokémon')) fail('offered Wandering Pokémon without Roseli');
         farming.unlockedBerries[BerryType.Roseli](true);
+
+        // Growth: Wacan around the berry and Lum at the middle of each edge, centred
+        // unless the berry is already growing somewhere, then built around that.
+        resetFarm();
+        pick(presetSelect, 'growth');
+        pick(targetSelect, BerryType.Aguav);
+        pick(formationSelect, 'Wacan + Lum around the berry');
+        refresh();
+        const growthCentred = drawnBerries();
+        console.log('  growth, centred   -> ' + JSON.stringify(counted(growthCentred)) + ', Aguav at ' + growthCentred.indexOf('Aguav'));
+        if (growthCentred.indexOf('Aguav') !== 12 || counted(growthCentred).Wacan !== 8 || counted(growthCentred).Lum !== 4) fail('Growth is not centred');
+        Object.assign(farming.plotList[0], { berry: BerryType.Aguav, _stage: PlotStage.Sprout });
+        refresh();
+        const growthCorner = drawnBerries();
+        console.log('  growth, corner    -> ' + JSON.stringify(counted(growthCorner)) + ', Aguav at ' + growthCorner.indexOf('Aguav'));
+        if (growthCorner[0] !== 'Aguav' || counted(growthCorner).Wacan !== 3 || counted(growthCorner).Lum !== 2) fail('Growth is not built around plot 0');
+        resetFarm();
 
         // Harvest: the slowest berry in the formation goes in first.
         resetFarm();
@@ -1797,8 +1817,10 @@ const stopIfRunning = () => {
         console.log('  harvest preview   -> ' + JSON.stringify(counted(drawnBerries())));
         press(toggleButton);
         farmTick();
-        console.log('  harvest, 1st tick -> ' + farmActions.join(', '));
-        if (farmActions.join(',') !== 'plant 0 Petaya') fail('did not plant the slowest berry alone: ' + farmActions.join(','));
+        console.log('  harvest, 1st tick -> ' + JSON.stringify(counted(farmActions.map((action) => action.split(' ')[2]))));
+        // The ring is staggered, slowest first; the berry it is all for goes in at once.
+        const firstPlanted = counted(farmActions.map((action) => action.split(' ')[2]));
+        if (firstPlanted.Petaya !== 1 || firstPlanted.Aguav !== 10 || firstPlanted.Passho) fail('wrong first planting: ' + farmActions.join(','));
         press(toggleButton);
 
         // Setups are only started with enough of their own berries.
@@ -2168,6 +2190,48 @@ console.log('--- real save ---');
         press(mulchButton);
         stopIfRunning();
         resetFarm();
+
+        // Growth around a berry that has only just mutated in: none in the bag, one
+        // on the field. The setup is built where it stands, and it is left there.
+        goal('layout');
+        const setupSelect = document.getElementById('helperFarmSetup');
+        const layoutFormationSelect = document.getElementById('helperFarmLayoutFormation');
+        const layoutBerrySelect = document.getElementById('helperFarmLayoutBerry');
+        stopIfRunning();
+        resetFarm();
+        const lansatWasUnlocked = farming.unlockedBerries[BerryType.Lansat]();
+        const lansatBefore = farming.berryInventory[BerryType.Lansat]();
+        farming.unlockedBerries[BerryType.Lansat](true);
+        farming.berryInventory[BerryType.Lansat](0);
+        Object.assign(farming.plotList[7], { berry: BerryType.Lansat, _stage: PlotStage.Sprout });
+        pick(setupSelect, 'growth');
+        pick(layoutBerrySelect, BerryType.Lansat);
+        pick(layoutFormationSelect, 'Wacan + Lum around the berry');
+        refresh();
+        const grown = drawnBerries();
+        console.log('  growth            -> ' + optionLabels(layoutFormationSelect).join(' / '));
+        console.log('  Lansat at plot 7  -> button ' + (toggleButton.disabled ? 'off' : 'on') + ', ' + JSON.stringify(counted(grown))
+            + ', "' + status.textContent + '"');
+        if (toggleButton.disabled) fail('Growth was blocked around the Lansat on the field: ' + status.textContent);
+        if (grown[7] !== 'Lansat' || counted(grown).Wacan !== 8 || counted(grown).Lum !== 3) fail('Growth was not built around plot 7: ' + grown.join(','));
+        press(toggleButton);
+        farmTick();
+        console.log('  first tick        -> ' + farmActions.join(', '));
+        if (farmActions.some((action) => / 7 /.test(action))) fail('touched the Lansat it was meant to grow: ' + farmActions.join(','));
+        if (farmPlotNoteFor(7) === 'none left' || status.textContent.includes('Waiting for Lansat')) fail('waited on a Lansat that is already planted');
+        stopIfRunning();
+
+        // Then harvest it under Passho, still where it stands.
+        pick(setupSelect, 'harvest');
+        pick(layoutBerrySelect, BerryType.Lansat);
+        pick(layoutFormationSelect, 'Passho around the berry');
+        refresh();
+        const harvestRing = drawnBerries();
+        console.log('  Passho around     -> ' + JSON.stringify(counted(harvestRing)) + ', plot 7 ' + harvestRing[7]);
+        if (harvestRing[7] !== 'Lansat' || counted(harvestRing).Passho !== 8) fail('Passho is not around the Lansat: ' + harvestRing.join(','));
+        resetFarm();
+        farming.unlockedBerries[BerryType.Lansat](lansatWasUnlocked);
+        farming.berryInventory[BerryType.Lansat](lansatBefore);
 
         goal('alcremie');
         pick(spinsInput, 9);
