@@ -29,17 +29,21 @@
     };
 
     // Encounters interrupt the trip, so grass and water cost more without being banned.
+    const plainSafariTileCost = (x, y) => (isSafariEncounterTile(x, y) ? SAFARI_ENCOUNTER_TILE_COST : 1);
+
     // Linear scan, not a heap: a few hundred tiles, searched once per tile.
-    const searchSafariMap = () => {
+    // `steps` is the walk length of the cheapest path, which is what a despawn counts.
+    const searchSafariMap = (start = safariPlayerPosition(), tileCost = plainSafariTileCost) => {
         const width = Safari.grid[0].length;
         const tileCount = width * Safari.grid.length;
-        const start = safariPlayerPosition();
         const startIndex = start.y * width + start.x;
 
         const distances = new Array(tileCount).fill(Infinity);
+        const steps = new Array(tileCount).fill(Infinity);
         const previous = new Array(tileCount).fill(-1);
         const isSettled = new Array(tileCount).fill(false);
         distances[startIndex] = 0;
+        steps[startIndex] = 0;
 
         for (let settled = 0; settled < tileCount; settled++) {
             let nearest = -1;
@@ -62,15 +66,16 @@
                     return;
                 }
                 const nextIndex = nextY * width + nextX;
-                const cost = isSafariEncounterTile(nextX, nextY) ? SAFARI_ENCOUNTER_TILE_COST : 1;
+                const cost = tileCost(nextX, nextY);
                 if (distances[nearest] + cost < distances[nextIndex]) {
                     distances[nextIndex] = distances[nearest] + cost;
+                    steps[nextIndex] = steps[nearest] + 1;
                     previous[nextIndex] = nearest;
                 }
             });
         }
 
-        return { width, distances, previous, startIndex };
+        return { width, distances, steps, previous, startIndex };
     };
 
     const firstSafariStepToward = (search, goalIndex) => {
@@ -100,11 +105,14 @@
         return best;
     };
 
-    const safariEncounterTiles = () => {
+    const safariEncounterTiles = (environment = null) => {
         const tiles = [];
         for (let y = 0; y < Safari.grid.length; y++) {
             for (let x = 0; x < Safari.grid[y].length; x++) {
-                if (isSafariWalkable(x, y) && isSafariEncounterTile(x, y)) {
+                const isWater = GameConstants.SAFARI_WATER_BLOCKS.includes(Safari.grid[y][x]);
+                const isInEnvironment = environment === null
+                    || (environment === SafariEnvironments.Water) === isWater;
+                if (isSafariWalkable(x, y) && isSafariEncounterTile(x, y) && isInEnvironment) {
                     tiles.push({ x, y });
                 }
             }
@@ -120,12 +128,94 @@
         return target ? target.index : null;
     };
 
+    // ---------------------------------------------------------------------
+    // Contagious focus
+    // ---------------------------------------------------------------------
+
+    // Before paying, activeRegion still names the last run's Safari.
+    const safariRegion = () => (Safari.inProgress() ? Safari.activeRegion() : player.region);
+
+    // Only Contagious gains EVs from a catch; Resistant has nothing left to gain.
+    const safariContagiousEncounters = () => {
+        // Boot runs on the save-select screen: `player` and App.game only exist once a save loads.
+        if (typeof SafariPokemonList === 'undefined' || !App.game?.party || typeof player === 'undefined' || !player) {
+            return [];
+        }
+        const encounters = SafariPokemonList.list[safariRegion()]?.() ?? [];
+        return encounters.filter((encounter) => encounter.isAvailable()
+            && App.game.party.getPokemonByName(encounter.name)?.pokerus === GameConstants.Pokerus.Contagious);
+    };
+
+    // A random encounter draws by weight from its tile's pool, so the target share decides.
+    const safariTargetShare = (environment, targetNames) => {
+        const pool = (SafariPokemonList.list[safariRegion()]?.() ?? [])
+            .filter((encounter) => encounter.isAvailable() && encounter.environments.includes(environment));
+        const total = pool.reduce((sum, encounter) => sum + encounter.weight, 0);
+        const wanted = pool.filter((encounter) => targetNames.has(encounter.name))
+            .reduce((sum, encounter) => sum + encounter.weight, 0);
+        return total > 0 ? wanted / total : 0;
+    };
+
+    // Null when off or nothing is left to hunt: the run then plays as a plain one.
+    const currentSafariFocus = () => {
+        if (!isSafariContagiousFocus) {
+            return null;
+        }
+        const targetNames = new Set(safariContagiousEncounters().map((encounter) => encounter.name));
+        if (!targetNames.size) {
+            return null;
+        }
+        const environment = safariTargetShare(SafariEnvironments.Water, targetNames)
+            > safariTargetShare(SafariEnvironments.Grass, targetNames)
+            ? SafariEnvironments.Water : SafariEnvironments.Grass;
+        return { targetNames, environment };
+    };
+
+    // Shinies and new species are worth a ball whatever their Pokerus.
+    const isWantedSafariPokemon = (pokemon, focus) => focus.targetNames.has(pokemon.name)
+        || pokemon.shiny || !App.game.party.alreadyCaughtPokemon(pokemon.id);
+
+    const focusedSafariTileCost = (focus) => (x, y) => (Safari.pokemonGrid()
+        .some((pokemon) => pokemon.x === x && pokemon.y === y && !isWantedSafariPokemon(pokemon, focus))
+        ? SAFARI_BYSTANDER_TILE_COST : 1);
+
+    // A spawn loses a step as each step starts, so arriving on its last one is too late.
+    const nearestReachableSafariPokemon = (search, focus) => {
+        let best = null;
+        Safari.pokemonGrid().forEach((pokemon) => {
+            const index = pokemon.y * search.width + pokemon.x;
+            const distance = search.distances[index];
+            if (!isWantedSafariPokemon(pokemon, focus) || distance === 0 || !(search.steps[index] < pokemon.steps)) {
+                return;
+            }
+            if (!best || distance < best.distance) {
+                best = { index, distance, pokemon };
+            }
+        });
+        return best;
+    };
+
+    // Ranked like crawler chests: distance over priority, so a target edges out an equally near item.
+    const pickFocusedSafariTarget = (search, focus) => {
+        const chased = nearestReachableSafariPokemon(search, focus);
+        const item = nearestSafariTile(search, Safari.itemGrid());
+        if (chased && (!item || chased.distance / SAFARI_TARGET_PRIORITY <= item.distance)) {
+            return chased.index;
+        }
+        return item?.index
+            ?? nearestSafariTile(search, safariEncounterTiles(focus.environment))?.index
+            ?? nearestSafariTile(search, safariEncounterTiles())?.index
+            ?? null;
+    };
+
     const safariDirectionTo = (from, to) => SAFARI_DIRECTIONS
         .find((direction) => from.x + direction.x === to.x && from.y + direction.y === to.y);
 
     const nextSafariDirection = () => {
-        const search = searchSafariMap();
-        const targetIndex = pickSafariTarget(search);
+        const focus = currentSafariFocus();
+        const tileCost = focus ? focusedSafariTileCost(focus) : plainSafariTileCost;
+        const search = searchSafariMap(safariPlayerPosition(), tileCost);
+        const targetIndex = focus ? pickFocusedSafariTarget(search, focus) : pickSafariTarget(search);
         const playerPosition = safariPlayerPosition();
         const step = targetIndex === null ? null : firstSafariStepToward(search, targetIndex);
         if (step) {
@@ -269,11 +359,16 @@
         const enemy = SafariBattle.enemy;
         if (enemy !== safariPlanEnemy) {
             safariPlanEnemy = enemy;
-            safariPlanSteps = safariOpenerFor(enemy);
+            const focus = currentSafariFocus();
+            // Running is free; a ball is the run's only cost.
+            safariPlanSteps = (focus && !isWantedSafariPokemon(enemy, focus)) ? ['run'] : safariOpenerFor(enemy);
         }
 
-        const step = safariPlanSteps.shift();
-        if (step === 'rock') {
+        // Kept rather than shifted: a run that did not start is tried again, never a ball.
+        const step = safariPlanSteps[0] === 'run' ? 'run' : safariPlanSteps.shift();
+        if (step === 'run') {
+            SafariBattle.run();
+        } else if (step === 'rock') {
             SafariBattle.throwRock();
         } else if (step) {
             throwSafariBerry(step);
@@ -290,6 +385,25 @@
     let isSafariRunOpen = false;
     // Left mid-run: the run keeps its balls, so re-entering carries on with it.
     let isSafariPaused = false;
+    // Null until the run's first check, so a run with no targets still says so.
+    let wasSafariFocused = null;
+
+    // Said once per change, so a run that falls back to catching everything says why.
+    const noteSafariFocus = () => {
+        if (!isSafariContagiousFocus) {
+            return;
+        }
+        const isFocused = currentSafariFocus() !== null;
+        if (isFocused === wasSafariFocused) {
+            return;
+        }
+        if (!isFocused) {
+            notify(wasSafariFocused
+                ? 'Contagious focus: every target is Resistant — catching everything'
+                : 'Contagious focus: no targets in this Safari — catching everything');
+        }
+        wasSafariFocused = isFocused;
+    };
 
     // Let go of the held direction, or the player walks on into a wall.
     const releaseSafariKeys = () => {
@@ -328,6 +442,7 @@
         // A run already under way is taken over and counts as the first.
         isSafariRunOpen = Safari.inProgress();
         isSafariPaused = false;
+        wasSafariFocused = null;
         isSafariRunning = true;
         notify(`Auto safari: ${safariRunsRequested} run${safariRunsRequested === 1 ? '' : 's'}`);
         refreshPanel();
@@ -372,6 +487,7 @@
         }
         Safari.payEntranceFee();
         isSafariRunOpen = Safari.inProgress();
+        wasSafariFocused = null;
         refreshPanel();
     };
 
@@ -397,6 +513,7 @@
             isSafariPaused = false;
             notify(`Auto safari resumed — ${Safari.balls()} balls left`);
         }
+        noteSafariFocus();
 
         if (Safari.inBattle()) {
             // SafariBattle.load releases every arrow, so the walk restarts clean.
@@ -426,7 +543,7 @@
 
     let safariControlElements = null;
 
-    // In the modal header: its static backdrop blocks the Helper card while open.
+    // A second header row: its static backdrop blocks the Helper card, and the game's own row has no room.
     const insertSafariButton = () => {
         if (safariControlElements) {
             return true;
@@ -437,9 +554,25 @@
             return false;
         }
 
-        const group = buildElement('div', 'd-flex align-items-center mr-2');
+        const group = buildElement('div', 'modal-header justify-content-end align-items-center py-2');
         group.id = 'helperSafariControls';
         group.style.gap = '0.375rem';
+
+        const focusButton = buildElement('button', 'btn text-nowrap');
+        focusButton.type = 'button';
+        focusButton.id = 'helperSafariContagious';
+        focusButton.addEventListener('click', () => {
+            if (isSafariRunning) {
+                return;
+            }
+            isSafariContagiousFocus = !isSafariContagiousFocus;
+            refreshPanel();
+        });
+        // A function title, so the hover reads the targets as they are now.
+        if (typeof $ === 'function' && typeof $(focusButton).tooltip === 'function') {
+            $(focusButton).tooltip({ title: safariFocusTooltip, trigger: 'hover', placement: 'bottom', html: true, boundary: 'window', animation: false });
+        }
+        group.appendChild(focusButton);
 
         const runsInput = buildNumberInput(safariRunsRequested, 1);
         runsInput.id = 'helperSafariRuns';
@@ -459,19 +592,36 @@
         button.addEventListener('click', toggleSafari);
         group.appendChild(button);
 
-        header.insertBefore(group, leaveButton);
-        safariControlElements = { group, runsInput, button };
+        header.parentNode.insertBefore(group, header.nextSibling);
+        safariControlElements = { group, focusButton, runsInput, button };
 
         // The panel refresh ran before this existed; without it, blank for 500ms.
         refreshSafariButton();
         return true;
     };
 
+    // One line per species, in list order; a name in two pools is listed once.
+    const safariFocusTargetLines = () => [...new Set(safariContagiousEncounters().map((encounter) => encounter.name))]
+        .map((name) => `${name} ${Math.floor(App.game.party.getPokemonByName(name).evs())}/50`);
+
+    function safariFocusTooltip() {
+        const lines = safariFocusTargetLines();
+        const summary = 'Catches Contagious Pokemon, shinies and new species; runs from the rest';
+        return [summary, ...(lines.length ? lines : ['No Contagious targets here — a run catches everything'])].join('<br>');
+    }
+
     function refreshSafariButton() {
         if (!safariControlElements) {
             return;
         }
-        const { runsInput, button } = safariControlElements;
+        const { focusButton, runsInput, button } = safariControlElements;
+
+        // Fixed for the whole series of runs, so a run never changes rules halfway.
+        setButtonState(focusButton, isSafariContagiousFocus, `Contagious: ${safariFocusTargetLines().length}`);
+        focusButton.disabled = isSafariRunning;
+        if (typeof $ !== 'function' || typeof $(focusButton).tooltip !== 'function') {
+            focusButton.title = safariFocusTooltip().replace(/<br>/g, '\n');
+        }
 
         runsInput.style.display = isSafariRunning ? 'none' : '';
         if (isSafariRunning) {

@@ -29,6 +29,10 @@
     const DEFAULT_SAFARI_RUNS = 1;
     // Costlier, not banned: a long enough detour loses to crossing grass.
     const SAFARI_ENCOUNTER_TILE_COST = 8;
+    // A Pokemon not worth a ball still starts a battle: running costs about four steps.
+    const SAFARI_BYSTANDER_TILE_COST = 4;
+    // A visible target's distance is divided by this, an item's by 1: the crawler's rare-chest weight.
+    const SAFARI_TARGET_PRIORITY = 1.25;
 
     // What the farm is being driven towards; each picks its own layout.
     const FarmMode = {
@@ -79,6 +83,8 @@
     // On by default: catching is what a click on a wanderer would do anyway.
     let isWandererCatching = true;
     let safariRunsRequested = DEFAULT_SAFARI_RUNS;
+    // Off by default: catching everything is what a plain run does.
+    let isSafariContagiousFocus = false;
     let safariRunsCompleted = 0;
     // Both off is a boss rush; the boss is fought either way.
     let isClearingEnemies = false;
@@ -140,6 +146,7 @@
         alcremieSweet,
         dungeonRunsRequested,
         safariRunsRequested,
+        isSafariContagiousFocus,
         chestSettings,
     });
 
@@ -252,6 +259,9 @@
         }
         if (isPositiveInteger(stored.safariRunsRequested)) {
             safariRunsRequested = stored.safariRunsRequested;
+        }
+        if (typeof stored.isSafariContagiousFocus === 'boolean') {
+            isSafariContagiousFocus = stored.isSafariContagiousFocus;
         }
         CHEST_RARITIES.forEach((rarity) => {
             const storedChest = stored.chestSettings?.[rarity];

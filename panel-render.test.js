@@ -140,7 +140,9 @@ const GameConstants = {
     SafariTile: { ground: 0, waterC: 5, grass: 10, treeTopC: 30 },
     SAFARI_LEGAL_WALK_BLOCKS: [0, 5, 10],
     SAFARI_WATER_BLOCKS: [5],
+    Pokerus: { Uninfected: 0, Infected: 1, Contagious: 2, Resistant: 3 },
 };
+const SafariEnvironments = { Grass: 0, Water: 1 };
 
 const breeding = {
     eggList: [],
@@ -219,6 +221,7 @@ const Safari = {
     inBattle: makeObservable(false),
     balls: makeObservable(30),
     safariLevel: makeObservable(20),
+    activeRegion: makeObservable(0),
     move(direction) {
         if (!this.walking && !this.isMoving) {
             this.queue = [direction];
@@ -264,6 +267,16 @@ const SafariBattle = {
     throwBall: () => safariActions.push('ball'),
     throwRock: () => safariActions.push('rock'),
     throwBait: () => safariActions.push('bait:' + SafariBattle.selectedBait().name),
+    run: () => safariActions.push('run'),
+};
+// Safari list and party for Contagious focus: Region 0 only, filled by the tests.
+const safariEncounterList = makeObservable([]);
+const SafariPokemonList = { list: { 0: safariEncounterList } };
+const partyByName = new Map();
+const party = {
+    caughtPokemon: [],
+    getPokemonByName: (name) => partyByName.get(name),
+    alreadyCaughtPokemon: (id) => [...partyByName.values()].some((pokemon) => pokemon.id === id),
 };
 let magicBallBonus = 0;
 
@@ -527,7 +540,7 @@ const context = {
         game: {
             gameState: GameConstants.GameState.town,
             breeding,
-            party: { caughtPokemon: [] },
+            party,
             wallet,
             gems,
             underground,
@@ -537,6 +550,7 @@ const context = {
     },
     Point: function Point(x, y, floor) { this.x = x; this.y = y; this.floor = floor; },
     player: {
+        region: 0,
         town: { dungeon: { name: 'Viridian Forest' } },
         itemList: undergroundStock,
     },
@@ -560,6 +574,8 @@ const context = {
     SortModules: gameSortModules,
     Safari,
     SafariBattle,
+    SafariPokemonList,
+    SafariEnvironments,
     BaitList,
     OakItemType: { Magic_Ball: 0 },
     BerryType,
@@ -613,6 +629,12 @@ const safariLeaveButton = makeElement('button');
 safariLeaveButton.className = 'btn btn-danger modalClose';
 safariLeaveButton.textContent = 'Leave';
 safariHeader.appendChild(safariLeaveButton);
+const safariModalContent = makeElement('div');
+safariModalContent.className = 'modal-content';
+safariModalContent.appendChild(safariHeader);
+const safariModalBody = makeElement('div');
+safariModalBody.className = 'modal-body p-0';
+safariModalContent.appendChild(safariModalBody);
 
 // underground treasures tab: the Quick-Sell Mode button and its form-group
 const quickSellGroup = makeElement('div');
@@ -1148,7 +1170,7 @@ if (failures) process.exitCode = 1;
 // --- safari crawler -------------------------------------------------------
 console.log('');
 console.log('--- safari modal header ---');
-console.log('  ' + safariHeader.children.map((child) => child.tagName + '#' + (child.id || '-')
+console.log('  ' + safariModalContent.children.map((child) => child.tagName + '#' + (child.id || '-')
     + ' "' + child.textContent + '"').join(' -> '));
 
 const safariButton = document.getElementById('helperSafariToggle');
@@ -1161,11 +1183,13 @@ if (!safariButton || !safariControls || !safariRunsInput) {
     const safariTick = () => safariHandlers.forEach((handler) => handler());
     const isShown = (element) => element.style.display !== 'none';
 
-    // Before the game's own Leave button, so the controls sit together.
-    const headerOrder = safariHeader.children.map((child) => child.id || 'leave');
-    if (headerOrder.join(',') !== 'helperSafariControls,leave') {
-        fail('unexpected safari header order: ' + headerOrder.join(','));
+    // A row of its own under the game's header, which keeps only its own items.
+    const rowOrder = safariModalContent.children.map((child) => child.id || child.className);
+    if (rowOrder.join(',') !== 'modal-header,helperSafariControls,modal-body p-0') {
+        fail('unexpected safari modal rows: ' + rowOrder.join(','));
     }
+    if (safariHeader.children.length !== 1) fail('the game header row was changed: ' + safariHeader.children.length + ' children');
+    if (!safariControls.className.split(" ").includes("modal-header")) fail("helper row does not reuse the header class: " + safariControls.className);
 
     // A run entered by hand can be taken over partway: no fee, and it counts
     // as the first run.
@@ -1392,6 +1416,195 @@ if (!safariButton || !safariControls || !safariRunsInput) {
     if (safariButton.textContent !== 'Auto safari 2 runs') fail('Stop did not stop a resumed run');
 }
 
+// --- safari contagious focus ----------------------------------------------
+console.log('');
+console.log('--- safari contagious focus ---');
+{
+    const refreshAll = () => refreshHandlers.forEach((handler) => handler());
+    const safariTick = () => safariHandlers.forEach((handler) => handler());
+    const focusButton = document.getElementById('helperSafariContagious');
+    const safariButton = document.getElementById('helperSafariToggle');
+    const encounter = (name, weight, environments = [SafariEnvironments.Grass]) => ({ name, weight, environments, isAvailable: () => true });
+    const member = (id, pokerus, evs) => ({ id, pokerus, evs: () => evs });
+    // Targets: Paras (grass, 5 of 19) and Dratini (water, 10 of 30), so water has the larger share.
+    safariEncounterList([
+        encounter('Paras', 5), encounter('Tauros', 10), encounter('Chansey', 4),
+        encounter('Dratini', 10, [SafariEnvironments.Water]), encounter('Magikarp', 20, [SafariEnvironments.Water]),
+    ]);
+    partyByName.clear();
+    partyByName.set('Paras', member(46, 2, 37.4));
+    partyByName.set('Tauros', member(128, 3, 50));
+    partyByName.set('Dratini', member(147, 2, 12));
+    partyByName.set('Magikarp', member(129, 1, 0));
+
+    // Grass band rows 1-2, a water corner bottom-right.
+    const focusGrid = [
+        [0, 0, 0, 0, 0, 0, 0],
+        [0, 10, 10, 10, 10, 10, 0],
+        [0, 10, 10, 10, 10, 10, 0],
+        [0, 0, 0, 0, 0, 5, 5],
+        [0, 0, 0, 0, 0, 5, 5],
+    ];
+    const plainGrid = Safari.grid;
+    const plainAccess = Safari.accessibleTiles;
+    Safari.grid = focusGrid;
+    Safari.accessibleTiles = focusGrid.map((row) => row.map(() => true));
+
+    if (!focusButton) {
+        fail('contagious toggle not inserted');
+    } else {
+        // The save-select screen: no player and no App.game yet, and boot already runs.
+        const loadedPlayer = context.player;
+        const loadedGame = context.App.game;
+        const errors = [];
+        const consoleError = console.error;
+        console.error = (...args) => errors.push(args.join(' '));
+        context.player = undefined;
+        context.App.game = undefined;
+        focusButton.textContent = '';
+        safariButton.textContent = '';
+        refreshAll();
+        console.error = consoleError;
+        context.player = loadedPlayer;
+        context.App.game = loadedGame;
+        console.log('  before a save -> BUTTON "' + focusButton.textContent + '", ' + errors.length + ' refresh error(s)');
+        if (errors.length) fail('panel refresh threw before a save loaded: ' + errors[0]);
+        if (focusButton.textContent !== 'Contagious: 0') fail('target count broke before a save loaded: ' + (errors[0] || focusButton.textContent));
+        if (!/^Auto safari/.test(safariButton.textContent)) fail('auto button blank before a save loaded: ' + (errors[0] || safariButton.textContent));
+
+        const headerOrder = document.getElementById('helperSafariControls').children.map((child) => child.id);
+        if (headerOrder[0] !== 'helperSafariContagious') fail('contagious toggle is not first in the header: ' + headerOrder.join(','));
+        refreshAll();
+        const tooltip = tooltips.get(focusButton)?.title;
+        const tooltipText = typeof tooltip === 'function' ? tooltip() : String(tooltip);
+        console.log('  off          -> BUTTON "' + focusButton.textContent + '", ' + focusButton.className);
+        console.log('  tooltip      -> ' + tooltipText.split('<br>').join(' | '));
+        if (focusButton.textContent !== 'Contagious: 2') fail('target count is "' + focusButton.textContent + '"');
+        if (!/Paras 37\/50/.test(tooltipText) || !/Dratini 12\/50/.test(tooltipText)) fail('tooltip does not list the targets with EVs');
+        if (/Tauros|Magikarp|Chansey/.test(tooltipText)) fail('tooltip lists a non-target');
+        if (!/btn-secondary/.test(focusButton.className)) fail('focus is not off by default');
+
+        (focusButton.listeners.click || []).forEach((handler) => handler());
+        refreshAll();
+        if (!/btn-success/.test(focusButton.className)) fail('click did not turn focus on');
+
+        context.App.game.gameState = GameConstants.GameState.safari;
+        Safari.inProgress(true);
+        Safari.inBattle(false);
+        (safariButton.listeners.click || []).forEach((handler) => handler());
+        refreshAll();
+        if (!focusButton.disabled) fail('focus toggle still usable mid-run');
+        (focusButton.listeners.click || []).forEach((handler) => handler());
+        refreshAll();
+        if (!/btn-success/.test(focusButton.className)) fail('focus changed mid-run');
+
+        const releaseAll = () => { Safari.queue.slice().forEach((direction) => Safari.stop(direction)); Safari.isMoving = false; };
+        const steerFrom = (x, y) => { releaseAll(); Safari.playerXY = { x, y }; safariTick(); return Safari.queue[0]; };
+        const paras = (steps, x = 3, y = 0) => ({ name: 'Paras', id: 46, shiny: false, x, y, steps });
+
+        // Through the grass: three steps up, where plain mode would go round.
+        Safari.itemGrid([]);
+        Safari.pokemonGrid([paras(30)]);
+        let held = steerFrom(3, 3);
+        console.log('  target 3 up, 30 left     -> holding ' + held);
+        if (held !== 'up') fail('did not cut through the grass to the target: ' + held);
+
+        // Three steps away with three left: it despawns as the last step starts.
+        Safari.pokemonGrid([paras(3)]);
+        held = steerFrom(3, 3);
+        console.log('  target 3 up, 3 left      -> holding ' + held);
+        if (held !== 'right') fail('chased a target it cannot reach, or did not wander to water: ' + held);
+        Safari.pokemonGrid([paras(4)]);
+        if (steerFrom(3, 3) !== 'up') fail('skipped a target reachable on its last step but one');
+
+        // A Pokemon not worth a ball in the way: around it when the detour is short.
+        Safari.pokemonGrid([paras(30), { name: 'Tauros', id: 128, shiny: false, x: 3, y: 2, steps: 30 }]);
+        const route = [];
+        releaseAll();
+        Safari.playerXY = { x: 3, y: 3 };
+        for (let tile = 0; tile < 10; tile++) {
+            safariTick();
+            const offset = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[Safari.queue[0]];
+            if (!offset) break;
+            Safari.isMoving = true;
+            Safari.playerXY = { x: Safari.playerXY.x + offset[0], y: Safari.playerXY.y + offset[1] };
+            route.push(Safari.playerXY.x + ',' + Safari.playerXY.y);
+            if (Safari.playerXY.x === 3 && Safari.playerXY.y === 0) break;
+        }
+        console.log('  bystander at (3,2)       -> ' + route.join(' '));
+        if (route.includes('3,2')) fail('walked into a Pokemon it would only run from');
+        if (route[route.length - 1] !== '3,0') fail('never reached the target past the bystander');
+
+        // A shiny bystander is worth a ball, so it is a target too.
+        Safari.pokemonGrid([{ name: 'Tauros', id: 128, shiny: true, x: 3, y: 1, steps: 30 }]);
+        if (steerFrom(3, 3) !== 'up') fail('ignored a visible shiny');
+
+        // Target 3 up scores 3 / 1.25 = 2.4: an item 2 away beats it, one 3 away does not.
+        Safari.pokemonGrid([paras(30)]);
+        Safari.itemGrid([{ x: 1, y: 3 }]);
+        held = steerFrom(3, 3);
+        console.log('  item 2 vs target 3       -> holding ' + held);
+        if (held !== 'left') fail('passed up an item clearly nearer than the target: ' + held);
+        Safari.itemGrid([{ x: 0, y: 3 }]);
+        held = steerFrom(3, 3);
+        console.log('  item 3 vs target 3       -> holding ' + held);
+        if (held !== 'up') fail('an equally near item outranked the target: ' + held);
+        // A target that will despawn first does not count against the item.
+        Safari.pokemonGrid([paras(3)]);
+        if (steerFrom(3, 3) !== 'left') fail('let an unreachable target block an item');
+        Safari.pokemonGrid([]);
+        if (steerFrom(3, 3) !== 'left') fail('wandered instead of fetching an item with no target in sight');
+        Safari.itemGrid([]);
+        releaseAll();
+
+        // Battles: a ball for targets, shinies and new species; run from the rest.
+        const fight = (enemy, turns = 1) => {
+            safariActions.length = 0;
+            SafariBattle.enemy = enemy;
+            Safari.inBattle(true);
+            for (let turn = 0; turn < turns; turn++) safariTick();
+            Safari.inBattle(false);
+            return safariActions.join(',');
+        };
+        const sure = (name, id, shiny = false) => ({ name, id, shiny, baseCatchFactor: 45, catchFactor: 100 });
+        const fights = [
+            ['Paras', fight(sure('Paras', 46)), 'ball'],
+            ['Tauros', fight(sure('Tauros', 128), 2), 'run,run'],
+            ['shiny Tauros', fight(sure('Tauros', 128, true)), 'ball'],
+            ['new Chansey', fight(sure('Chansey', 113)), 'ball'],
+            ['Infected Magikarp', fight(sure('Magikarp', 129)), 'run'],
+        ];
+        fights.forEach(([label, actions, expected]) => {
+            console.log('  ' + label.padEnd(18) + ' -> ' + actions);
+            if (actions !== expected) fail(label + ' got "' + actions + '", expected "' + expected + '"');
+        });
+
+        // Every target Resistant: the rest of the run catches everything, and says so once.
+        partyByName.get('Paras').pokerus = 3;
+        partyByName.get('Dratini').pokerus = 3;
+        notifications.length = 0;
+        const afterResistant = fight(sure('Tauros', 128));
+        safariTick();
+        console.log('  all Resistant, Tauros    -> ' + afterResistant);
+        if (afterResistant !== 'ball') fail('kept running away with nothing left to hunt');
+        if (notifications.filter((message) => /every target is Resistant/.test(message)).length !== 1) {
+            fail('did not say once that focus fell back: ' + notifications.join(' | '));
+        }
+        Safari.pokemonGrid([{ x: 3, y: 0 }]);
+        if (steerFrom(3, 3) === 'up') fail('still cut through grass with focus spent');
+        refreshAll();
+        if (focusButton.textContent !== 'Contagious: 0') fail('count did not drop to 0: ' + focusButton.textContent);
+        Safari.pokemonGrid([]);
+        releaseAll();
+
+        (safariButton.listeners.click || []).forEach((handler) => handler());
+        refreshAll();
+        if (focusButton.disabled) fail('focus toggle still locked after stopping');
+    }
+    Safari.grid = plainGrid;
+    Safari.accessibleTiles = plainAccess;
+}
+
 console.log(failures ? failures + ' FAILURE(S) (safari)' : 'safari checks passed');
 if (failures) process.exitCode = 1;
 
@@ -1404,6 +1617,7 @@ console.log('--- saved preferences (save) ---');
     if (saved.isOpeningChests !== true || saved.isClearingEnemies !== false) fail('invalid saved crawler mode did not fall back to the defaults');
     if ('crawlerMode' in saved) fail('the old crawler mode key was saved');
     if (saved.safariRunsRequested !== 2) fail('safari runs not saved');
+    if (saved.isSafariContagiousFocus !== true) fail('contagious focus not saved');
     if (saved.chestSettings?.epic?.priority !== 1.5) fail('invalid saved priority survived a save');
     if (saved.isFrontierRestartRunning !== false) fail('frontier switch-off not saved');
     if (typeof saved.isClickerRunning !== 'boolean' || typeof saved.isHatcheryAutoFillRunning !== 'boolean') {
@@ -2243,8 +2457,78 @@ console.log('--- real save ---');
             if (status.textContent.startsWith('Lansat')) fail('targeted Lansat, which this save has none of: ' + status.textContent);
         });
         pick(sweetSelect, -1);
+
+        // Contagious focus on Kanto's list, whose rotation does not change by date.
+        // Counts only: the save's party is the player's, so no names are printed.
+        {
+            const kanto = [
+                ['Nidoran(F)', 29, 15], ['Nidorina', 30, 10], ['Nidoran(M)', 32, 25], ['Nidorino', 33, 10],
+                ['Exeggcute', 102, 20], ['Paras', 46, 5], ['Parasect', 47, 15], ['Rhyhorn', 111, 10],
+                ['Chansey', 113, 4], ['Scyther', 123, 4], ['Pinsir', 127, 4], ['Kangaskhan', 115, 15],
+                ['Tauros', 128, 10], ['Cubone', 104, 10], ['Marowak', 105, 5], ['Tangela', 114, 4],
+                ['Magikarp', 129, 20, 1], ['Psyduck', 54, 20, 1], ['Slowpoke', 79, 20, 1], ['Poliwag', 60, 15, 1],
+                ['Goldeen', 118, 15, 1], ['Seaking', 119, 5, 1], ['Dratini', 147, 10, 1, true], ['Dragonair', 148, 4, 1, true],
+            ];
+            const savedParty = new Map(saved.party.caughtPokemon.map((pokemon) => [pokemon.id, pokemon]));
+            partyByName.clear();
+            kanto.forEach(([name, id]) => {
+                const pokemon = savedParty.get(id);
+                if (pokemon) partyByName.set(name, { id, pokerus: pokemon[8] ?? 0, evs: () => (pokemon[9] ?? 0) / 1000 });
+            });
+            // Dratini and Dragonair unlock once caught, as ObtainedPokemonRequirement has it.
+            safariEncounterList(kanto.map(([name, id, weight, environment = 0, needsCatch = false]) => ({
+                name, weight, environments: [environment], isAvailable: () => !needsCatch || savedParty.has(id),
+            })));
+            const expected = kanto.filter(([name, id, , , needsCatch]) => (!needsCatch || savedParty.has(id))
+                && savedParty.get(id)?.[8] === GameConstants.Pokerus.Contagious);
+
+            const focusButton = document.getElementById('helperSafariContagious');
+            Safari.inProgress(false);
+            refreshHandlers.forEach((handler) => handler());
+            const tooltip = tooltips.get(focusButton)?.title;
+            const lines = (typeof tooltip === 'function' ? tooltip() : '').split('<br>').slice(1);
+            const listed = lines.filter((line) => / \d+\/50$/.test(line));
+            console.log('  kanto contagious  -> ' + focusButton.textContent + ', ' + listed.length + ' listed, expected ' + expected.length);
+            if (focusButton.textContent !== 'Contagious: ' + expected.length) fail('target count disagrees with the save: ' + focusButton.textContent);
+            if (listed.length !== expected.length) fail('tooltip lists ' + listed.length + ' targets, the save has ' + expected.length);
+            if (listed.some((line) => !expected.some(([name]) => line.startsWith(name + ' ')))) fail('tooltip lists a species the save has not got Contagious');
+            if (listed.some((line) => Number(line.split(' ').pop().split('/')[0]) >= 50)) fail('a listed target already has 50 EVs');
+            partyByName.clear();
+            safariEncounterList([]);
+        }
     }
 }
 
 console.log(failures ? failures + ' FAILURE(S) (real save)' : 'real save checks passed');
+if (failures) process.exitCode = 1;
+
+// --- boot before a save loads ---------------------------------------------
+// The save-select screen: App exists but App.game does not, and player is unset.
+// Boot must still start every timer.
+console.log('');
+console.log('--- boot before a save loads ---');
+{
+    const earlyIntervals = [];
+    const earlyTimeouts = [];
+    const errors = [];
+    const earlyContext = Object.assign({}, context, {
+        App: {},
+        player: undefined,
+        console: Object.assign({}, console, { error: (...args) => errors.push(args.join(' ')), log: () => {} }),
+        setInterval: (fn, ms) => { earlyIntervals.push(ms); return earlyIntervals.length; },
+        setTimeout: (fn, ms) => { earlyTimeouts.push(fn); return earlyTimeouts.length; },
+    });
+    vm.createContext(earlyContext);
+    vm.runInContext(fs.readFileSync(SCRIPT_PATH, 'utf8'), earlyContext);
+    // Boot itself retries by timeout until its controls are in; run those first.
+    for (let round = 0; round < 5 && !earlyIntervals.length; round++) {
+        earlyTimeouts.splice(0).forEach((fn) => fn());
+    }
+    console.log('  timers started -> ' + earlyIntervals.join(', ') + '; errors ' + errors.length);
+    if (!earlyIntervals.includes(50)) fail('auto clicker timer never started before a save loaded');
+    if (earlyIntervals.length !== 8) fail('started ' + earlyIntervals.length + ' timers, expected 8');
+    if (errors.length) fail('boot threw before a save loaded: ' + errors[0]);
+}
+
+console.log(failures ? failures + ' FAILURE(S) (boot before a save)' : 'boot-before-save checks passed');
 if (failures) process.exitCode = 1;
