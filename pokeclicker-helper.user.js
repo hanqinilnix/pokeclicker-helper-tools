@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeClicker Helper
 // @namespace    https://github.com/hanqinilnix/pokeclicker-helper-tools
-// @version      1.7.1
+// @version      1.8.0
 // @description  Dungeon crawler, safari crawler, auto mining, auto farm, auto clicker, hatchery filler and quest automation for PokeClicker
 // @match        https://www.pokeclicker.com/*
 // @match        https://pokeclicker.com/*
@@ -3535,23 +3535,38 @@
         return candidates;
     };
 
+    // Mirrors hasFreeEggSlot: a slot is taken when it holds an egg, or when a
+    // hired hatchery helper occupies it.
+    const freeEggSlotCount = () => {
+        const breeding = App.game.breeding;
+        const occupiedEggSlots = breeding.eggList
+            .filter((eggObservable, slotIndex) => !eggObservable().isNone() || breeding.hatcheryHelpers.hired()[slotIndex])
+            .length;
+        return Math.max(0, breeding.eggSlots - occupiedEggSlots);
+    };
+
     // How many Pokemon can still be accepted right now, counting egg slots first
     // and then the queue, the same order addPokemonToHatchery fills them.
     const hatcheryCapacity = () => {
         const breeding = App.game.breeding;
-
-        // Mirrors hasFreeEggSlot: a slot is taken when it holds an egg, or when a
-        // hired hatchery helper occupies it.
-        const occupiedEggSlots = breeding.eggList
-            .filter((eggObservable, slotIndex) => !eggObservable().isNone() || breeding.hatcheryHelpers.hired()[slotIndex])
-            .length;
-        const freeEggSlots = Math.max(0, breeding.eggSlots - occupiedEggSlots);
-
         // usableQueueSlots already folds in breedingQueueSizeSetting, which can
         // cap the queue below the queueSlots the save actually owns.
         const freeQueueSlots = Math.max(0, breeding.usableQueueSlots() - breeding.queueList().length);
+        return freeEggSlotCount() + freeQueueSlots;
+    };
 
-        return freeEggSlots + freeQueueSlots;
+    // With an empty queue the game leaves ready eggs for a click.
+    // Descending, because each hatch compacts the eggs after it forward.
+    const hatchReadyEggs = () => {
+        const breeding = App.game.breeding;
+        let hatchedCount = 0;
+        for (let slotIndex = breeding.eggList.length - 1; slotIndex >= 0; slotIndex--) {
+            if (!breeding.hatcheryHelpers.hired()[slotIndex] && breeding.eggList[slotIndex]().canHatch()) {
+                breeding.hatchPokemonEgg(slotIndex);
+                hatchedCount++;
+            }
+        }
+        return hatchedCount;
     };
 
     // Bounded by capacity and by matches, so it cannot overshoot or trip
@@ -3604,19 +3619,41 @@
         refreshPanel();
     };
 
-    // Tops the hatchery up as slots free and Pokemon become eligible. Silent by
+    // An invisible queue: egg slots only, each freed slot taking the best candidate
+    // at that moment, so the top breeder never waits behind a stale queue. Silent by
     // design: a notification every couple of seconds would be unusable.
     const hatcheryAutoFillTick = () => {
         if (!isHatcheryAutoFillRunning || !App.game?.party) {
             return;
         }
-        if (hatcheryCapacity() <= 0) {
-            return;
-        }
-
-        if (runHatcheryFillPass(hatcheryCapacity()) > 0) {
+        hatchReadyEggs();
+        const freeEggSlots = freeEggSlotCount();
+        if (freeEggSlots > 0 && runHatcheryFillPass(freeEggSlots) > 0) {
             refreshHatcheryButton();
         }
+    };
+
+    // Refills the moment an egg is ready rather than on the next tick. Gated on a
+    // hatch, so the per-defeat path never sorts the party for nothing.
+    const patchProgressEggs = () => {
+        // Boot runs on the save-select screen; App.game only exists once a save loads.
+        if (!App.game?.breeding) {
+            setTimeout(patchProgressEggs, 500);
+            return;
+        }
+        const breeding = App.game.breeding;
+        const originalProgressEggs = breeding.progressEggs.bind(breeding);
+        // Guarded: this runs inside the game's battle step, which must never see our error.
+        const refillAfterHatch = guardedTick('hatchery refill', () => {
+            if (isHatcheryAutoFillRunning && hatchReadyEggs() > 0) {
+                runHatcheryFillPass(freeEggSlotCount());
+            }
+        });
+        breeding.progressEggs = (...progressArguments) => {
+            const result = originalProgressEggs(...progressArguments);
+            refillAfterHatch();
+            return result;
+        };
     };
 
     // ---------------------------------------------------------------------
@@ -3670,8 +3707,12 @@
             return;
         }
 
+        // Helpers take the first slots (Breeding indexes hired() by slot), so the toggle owns the rest.
+        const breeding = App.game?.breeding;
+        const ownedSlots = breeding ? Math.max(0, breeding.eggSlots - breeding.hatcheryHelpers.hired().length) : 0;
         setButtonState(hatcheryAutoFillButtonElement, isHatcheryAutoFillRunning,
-            `Auto-fill: ${isHatcheryAutoFillRunning ? 'ON' : 'OFF'}`);
+            `Auto-fill ${ownedSlots} slots: ${isHatcheryAutoFillRunning ? 'ON' : 'OFF'}`);
+        hatcheryAutoFillButtonElement.title = 'Hatches ready eggs and fills each free egg slot with the first Pokemon in the hatchery list. Never touches the queue or helper slots.';
 
         // Hidden, not disabled: the game's own "queue is full" warning is here.
         const capacity = App.game?.breeding ? hatcheryCapacity() : 0;
@@ -3871,10 +3912,9 @@
             return;
         }
 
-        patchBattleLost();
-        patchSortModules();
-        patchDungeonLeave();
-        subscribeSafariProgress();
+        // Each on its own guard: one patch throwing must not stop the timers below.
+        [patchBattleLost, patchSortModules, patchDungeonLeave, patchProgressEggs, subscribeSafariProgress]
+            .forEach((patch) => guardedTick(patch.name, patch)());
         DungeonRunner.dungeonFinished.subscribe(guardedTick('dungeon finished', handleDungeonFinished));
 
         const tickSource = startTicks([

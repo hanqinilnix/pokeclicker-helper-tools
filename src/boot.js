@@ -67,10 +67,9 @@
             return;
         }
 
-        patchBattleLost();
-        patchSortModules();
-        patchDungeonLeave();
-        subscribeSafariProgress();
+        // Each on its own guard: one patch throwing must not stop the timers below.
+        [patchBattleLost, patchSortModules, patchDungeonLeave, patchProgressEggs, subscribeSafariProgress]
+            .forEach((patch) => guardedTick(patch.name, patch)());
         DungeonRunner.dungeonFinished.subscribe(guardedTick('dungeon finished', handleDungeonFinished));
 
         const tickSource = startTicks([

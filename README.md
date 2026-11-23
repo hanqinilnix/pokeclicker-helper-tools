@@ -34,7 +34,7 @@ It walks by holding a direction and turning as it goes, the same way a held arro
 
 **Battle Frontier auto restart** — starts a fresh run when one ends in a loss. Quitting deliberately is never a restart.
 
-**Hatchery filling** — a button in the breeding modal that queues exactly as many Pokémon as the hatchery and queue will hold, respecting your filters and sort order. Auto-fill tops it up as eggs hatch and Pokémon reach level 100.
+**Hatchery filling** — a button in the breeding modal that queues exactly as many Pokémon as the hatchery and queue will hold, respecting your filters and sort order. The **Auto-fill N slots** toggle skips the queue and the slots hatchery helpers hold: it hatches each egg the moment it is ready and fills the freed slot with your best match at that moment, so top breeders never wait behind a queue.
 
 **Auto mining** — digs the Underground layer at the tools' own durability and click rate. Anything already showing is dug out first: each hit uses whichever of hammer, chisel or bomb takes the most layers off the exposed treasures themselves, so a two-tile item under one hammer beats the chisel's two layers on one tile. Only once nothing is exposed does it look for more, surveying when it can and otherwise bombing, which clears twenty layers a throw against the hammer's nine. The bomb is barred whenever every still-covered tile of some treasure is within its two layers, so the hit that finishes a treasure is always a hammer or chisel and its 7-in-8 destroy chance never applies. Discharges the Cell Battery whenever it is full, and never switches your selected tool. Runs whether the Underground window is open or not; turn the game's own restart arrow on to keep going after a layer is cleared.
 

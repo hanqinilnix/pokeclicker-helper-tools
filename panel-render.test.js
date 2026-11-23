@@ -151,6 +151,8 @@ const breeding = {
     usableQueueSlots: () => 40,
     queueList: () => [],
     addPokemonToHatchery: () => true,
+    progressEggs: () => {},
+    hatchPokemonEgg: () => {},
 };
 
 // Optional third argument seeds the saved column order, so the restore path can
@@ -1053,7 +1055,7 @@ if (!hatcheryButton) {
         // full hatchery: the queue button hides, the toggle must not
         breeding.usableQueueSlots = () => 0;
         breeding.queueList = () => [];
-        breeding.eggList = [0, 1, 2, 3].map(() => () => ({ isNone: () => false }));
+        breeding.eggList = [0, 1, 2, 3].map(() => () => ({ isNone: () => false, canHatch: () => false }));
         refreshHandlers.forEach((handler) => handler());
         console.log('  hatchery full -> queue "' + (hatcheryButton.style.display === 'none' ? '(hidden)' : hatcheryButton.textContent)
             + '", toggle "' + autoFillButton.textContent + '"');
@@ -1066,20 +1068,33 @@ if (!hatcheryButton) {
         console.log('  after click   -> toggle "' + autoFillButton.textContent + '"');
         if (!autoFillButton.textContent.includes('ON')) fail('auto-fill toggle did not switch on');
 
-        // with the toggle on and room to fill, the tick must actually queue
+        // invisible queue: the tick fills egg slots only, never the open real queue
         const queued = [];
         breeding.addPokemonToHatchery = (pokemon) => { queued.push(pokemon); return true; };
-        context.App.game.party.caughtPokemon = [
-            { name: 'A', isHatchableFiltered: () => true },
-            { name: 'B', isHatchableFiltered: () => true },
-            { name: 'C', isHatchableFiltered: () => true },
-        ];
+        context.App.game.party.caughtPokemon = ['A', 'B', 'C', 'D'].map((name) => ({ name, isHatchableFiltered: () => true }));
         breeding.usableQueueSlots = () => 2;
         breeding.queueList = () => [];
-        breeding.eggList = [0, 1, 2, 3].map((slot) => () => ({ isNone: () => slot >= 1 }));
+        breeding.eggList = [0, 1, 2, 3].map((slot) => () => ({ isNone: () => slot >= 1, canHatch: () => false }));
         autoFillHandlers.forEach((handler) => handler());
-        console.log('  auto-fill tick queued ' + queued.length + ' (capacity was 5, 3 candidates)');
-        if (queued.length !== 3) fail('auto-fill tick queued ' + queued.length + ', expected 3');
+        console.log('  auto-fill tick filled ' + queued.length + ' (3 free eggs, 2 free queue, 4 candidates)');
+        if (queued.length !== 3) fail('auto-fill tick filled ' + queued.length + ', expected 3 (egg slots only)');
+
+        // ready eggs hatch (the game leaves them with an empty queue), highest slot
+        // first, and progressEggs refills at once; helper slots are left alone
+        const hatched = [];
+        breeding.hatchPokemonEgg = (slot) => hatched.push(slot);
+        // real hired() is the list of hired helpers, which hold the first slots
+        breeding.hatcheryHelpers = { hired: () => [{}, {}] };
+        breeding.eggList = [0, 1, 2, 3].map((slot) => () => ({ isNone: () => false, canHatch: () => slot !== 2 }));
+        queued.length = 0;
+        breeding.progressEggs(1);
+        console.log('  2 helpers, progressEggs hatched slots ' + hatched.join(','));
+        if (hatched.join(',') !== '3') fail('progressEggs hatched ' + hatched.join(',') + ', expected 3 (slots 0-1 are helpers, 2 not ready)');
+        refreshHandlers.forEach((handler) => handler());
+        console.log('  2 helpers -> toggle "' + autoFillButton.textContent + '"');
+        if (!autoFillButton.textContent.includes('2 slots')) fail('toggle should own 2 slots with 2 helpers');
+        breeding.hatcheryHelpers = { hired: () => [] };
+        breeding.hatchPokemonEgg = () => {};
 
         // switched off, the tick must do nothing
         autoFillClick();
@@ -2504,7 +2519,7 @@ if (failures) process.exitCode = 1;
 
 // --- boot before a save loads ---------------------------------------------
 // The save-select screen: App exists but App.game does not, and player is unset.
-// Boot must still start every timer.
+// Boot must still start every timer, and patches needing a save wait for one.
 console.log('');
 console.log('--- boot before a save loads ---');
 {
@@ -2528,6 +2543,14 @@ console.log('--- boot before a save loads ---');
     if (!earlyIntervals.includes(50)) fail('auto clicker timer never started before a save loaded');
     if (earlyIntervals.length !== 8) fail('started ' + earlyIntervals.length + ' timers, expected 8');
     if (errors.length) fail('boot threw before a save loaded: ' + errors[0]);
+
+    // The save loads: the hatchery patch, still waiting, now wraps progressEggs.
+    const unpatched = () => {};
+    earlyContext.App.game = { breeding: Object.assign({}, breeding, { progressEggs: unpatched }) };
+    earlyTimeouts.splice(0).forEach((fn) => fn());
+    const isPatched = earlyContext.App.game.breeding.progressEggs !== unpatched;
+    console.log('  save loaded    -> progressEggs ' + (isPatched ? 'patched' : 'NOT patched'));
+    if (!isPatched) fail('progressEggs was never patched once the save loaded');
 }
 
 console.log(failures ? failures + ' FAILURE(S) (boot before a save)' : 'boot-before-save checks passed');
