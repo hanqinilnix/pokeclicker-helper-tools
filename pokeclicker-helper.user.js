@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeClicker Helper
 // @namespace    https://github.com/hanqinilnix/pokeclicker-helper-tools
-// @version      1.8.0
+// @version      1.8.1
 // @description  Dungeon crawler, safari crawler, auto mining, auto farm, auto clicker, hatchery filler and quest automation for PokeClicker
 // @match        https://www.pokeclicker.com/*
 // @match        https://pokeclicker.com/*
@@ -1637,6 +1637,10 @@
     const fightSafariBattle = () => {
         // Every action is a long animation chain; busy() is the game's own gate.
         if (SafariBattle.busy()) {
+            return;
+        }
+        // Bootstrap drops a hide while the modal is opening, which a background tab stretches out.
+        if ($('#safariBattleModal').data('bs.modal')?._isTransitioning) {
             return;
         }
         const enemy = SafariBattle.enemy;

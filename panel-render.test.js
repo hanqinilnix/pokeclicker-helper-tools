@@ -1362,6 +1362,12 @@ if (!safariButton || !safariControls || !safariRunsInput) {
     safariTick();
     if (safariActions.length) fail('acted over a busy animation');
     SafariBattle.busy(false);
+
+    // A run while the battle modal opens leaves its hide dropped and the battle stuck.
+    safariModalTransitioning = true;
+    safariTick();
+    safariModalTransitioning = false;
+    if (safariActions.length) fail('acted while the battle modal was still opening');
     Safari.inBattle(false);
 
     console.log('');

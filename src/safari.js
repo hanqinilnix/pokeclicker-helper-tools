@@ -356,6 +356,10 @@
         if (SafariBattle.busy()) {
             return;
         }
+        // Bootstrap drops a hide while the modal is opening, which a background tab stretches out.
+        if ($('#safariBattleModal').data('bs.modal')?._isTransitioning) {
+            return;
+        }
         const enemy = SafariBattle.enemy;
         if (enemy !== safariPlanEnemy) {
             safariPlanEnemy = enemy;
