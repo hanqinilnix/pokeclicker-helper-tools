@@ -1530,6 +1530,16 @@ console.log('--- safari contagious focus ---');
         console.log('  target 3 up, 30 left     -> holding ' + held);
         if (held !== 'up') fail('did not cut through the grass to the target: ' + held);
 
+        // A ground lane as short as the grass route: the lane wins.
+        focusGrid[1][4] = 0;
+        focusGrid[2][4] = 0;
+        Safari.pokemonGrid([paras(30, 4, 0)]);
+        held = steerFrom(3, 3);
+        console.log('  target via equal lane    -> holding ' + held);
+        if (held !== 'right') fail('took the grass over an equally short ground lane: ' + held);
+        focusGrid[1][4] = 10;
+        focusGrid[2][4] = 10;
+
         // Three steps away with three left: it despawns as the last step starts.
         Safari.pokemonGrid([paras(3)]);
         held = steerFrom(3, 3);

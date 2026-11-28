@@ -177,7 +177,8 @@
 
     const focusedSafariTileCost = (focus) => (x, y) => (Safari.pokemonGrid()
         .some((pokemon) => pokemon.x === x && pokemon.y === y && !isWantedSafariPokemon(pokemon, focus))
-        ? SAFARI_BYSTANDER_TILE_COST : 1);
+        ? SAFARI_BYSTANDER_TILE_COST
+        : (isSafariEncounterTile(x, y) ? SAFARI_FOCUSED_ENCOUNTER_TILE_COST : 1));
 
     // A spawn loses a step as each step starts, so arriving on its last one is too late.
     const nearestReachableSafariPokemon = (search, focus) => {

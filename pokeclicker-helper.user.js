@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeClicker Helper
 // @namespace    https://github.com/hanqinilnix/pokeclicker-helper-tools
-// @version      1.8.1
+// @version      1.8.2
 // @description  Dungeon crawler, safari crawler, auto mining, auto farm, auto clicker, hatchery filler and quest automation for PokeClicker
 // @match        https://www.pokeclicker.com/*
 // @match        https://pokeclicker.com/*
@@ -54,6 +54,8 @@
     const SAFARI_ENCOUNTER_TILE_COST = 8;
     // A Pokemon not worth a ball still starts a battle: running costs about four steps.
     const SAFARI_BYSTANDER_TILE_COST = 4;
+    // Contagious focus: a near-equal path off the grass wins, a real detour does not.
+    const SAFARI_FOCUSED_ENCOUNTER_TILE_COST = 1.25;
     // A visible target's distance is divided by this, an item's by 1: the crawler's rare-chest weight.
     const SAFARI_TARGET_PRIORITY = 1.25;
 
@@ -1460,7 +1462,8 @@
 
     const focusedSafariTileCost = (focus) => (x, y) => (Safari.pokemonGrid()
         .some((pokemon) => pokemon.x === x && pokemon.y === y && !isWantedSafariPokemon(pokemon, focus))
-        ? SAFARI_BYSTANDER_TILE_COST : 1);
+        ? SAFARI_BYSTANDER_TILE_COST
+        : (isSafariEncounterTile(x, y) ? SAFARI_FOCUSED_ENCOUNTER_TILE_COST : 1));
 
     // A spawn loses a step as each step starts, so arriving on its last one is too late.
     const nearestReachableSafariPokemon = (search, focus) => {
