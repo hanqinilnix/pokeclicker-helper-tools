@@ -65,6 +65,21 @@ Enigma has no formation on the wiki, because the four berries it wants are diffe
 
 **Underground bulk selling** — sell every unlocked item of a value type from the Treasures tab. Sell-locked items are left alone. Diamonds report what actually landed in the wallet, bonuses included.
 
+**Cloud save** — play one save on two computers, through a private GitHub repository of your own. It is free and needs no server. One slot on the save selector is the cloud slot; every other slot stays local.
+
+To set it up, do this on each computer, with the same repository and token:
+
+1. Create a [private repository](https://github.com/new?visibility=private), for example `pokeclicker-save`.
+2. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new?name=pokeclicker-save&contents=write&expires_in=366). Choose *Only select repositories* and pick that one, with *Contents* set to *Read and write*.
+3. Click the *Not connected* card on the save selector, then enter a name for the computer, the repository and the token.
+4. On the first computer, import your save into the cloud slot and open it. It uploads after a minute. On the second, choose *Download and open*.
+
+While you play the cloud slot it uploads every 3 hours, and **Upload now** on the Cloud save card uploads at once. Closing the page does not upload, so press it before you change computers. The text at the bottom of the slot's card says which copy is newer. If the cloud copy is newer, or both have changed, you are asked before the slot opens, and an automatic upload never replaces progress from the other computer.
+
+The slot's ⋮ menu uploads (*Download (to cloud)*), opens, or imports any upload from the past week. It also updates the token and disconnects. The copy a download replaces is kept, so click the card's text and choose *Undo last download* to get it back. The slot opens in one tab at a time.
+
+The token is kept in your browser's localStorage, where any script running on the game's page can read it. That is why it should reach only this one repository. Disconnect removes it from the browser but does not cancel it; delete it on GitHub for that.
+
 The auto clicker, frontier restart and auto mining sit side by side in the Helper card, with a line between them. They work like the Poke Balls filters: right click one (or long press on mobile) to turn it on or off, and one that is off is greyed out. Hover the `?` button on the card to see the hotkeys.
 
 Hotkeys: `J` crawler, `V` safari crawler (only with the Safari Zone open; on the entrance screen it pays and starts), `N` auto clicker, `X` auto mining, `G` fill hatchery.
@@ -81,7 +96,7 @@ node panel-render.test.js pokeclicker-helper.user.js  # test
 
 Edit `src/`, never the bundle. Bump `@version` in `src/header.txt` or managers will not update.
 
-Put a save export in `test/` and the test also runs the farm against it — the newest file there, by modified time. Exports are gitignored; nothing in `test/` is ever committed.
+Put a save export in `test/` and the test also runs the farm against it — the newest file there, by modified time. The cloud save checks use it too, with a fake GitHub in place of the real one. Exports are gitignored; nothing in `test/` is ever committed.
 
 ## Planned
 

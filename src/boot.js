@@ -68,7 +68,8 @@
         }
 
         // Each on its own guard: one patch throwing must not stop the timers below.
-        [patchBattleLost, patchSortModules, patchDungeonLeave, patchProgressEggs, subscribeSafariProgress]
+        [patchBattleLost, patchSortModules, patchDungeonLeave, patchProgressEggs, subscribeSafariProgress,
+            insertCloudSelector, watchCloudFileImport]
             .forEach((patch) => guardedTick(patch.name, patch)());
         DungeonRunner.dungeonFinished.subscribe(guardedTick('dungeon finished', handleDungeonFinished));
 
@@ -81,6 +82,7 @@
             { label: 'auto mining', interval: MINING_INTERVAL_MS, run: miningTick },
             { label: 'auto farm', interval: FARM_INTERVAL_MS, run: farmTick },
             { label: 'quest patch', interval: PANEL_REFRESH_INTERVAL_MS, run: installQuestPatch },
+            { label: 'cloud save', interval: CLOUD_TICK_INTERVAL_MS, run: cloudTick },
         ]);
         document.addEventListener('keydown', guardedTick('hotkey', handleKeyDown));
 

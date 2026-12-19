@@ -745,7 +745,7 @@ if (!panel) {
 
     // 4th argument states the expected steady-state order outright; deriving it
     // from the saved order cannot express where unsaved cards end up.
-    const expectedOrder = process.argv[4] || 'achivementTrackerContainer,currencyContainer,helperPanel';
+    const expectedOrder = process.argv[4] || 'achivementTrackerContainer,currencyContainer,helperPanel,helperCloudPanel';
 
     // Before SortModules only the helper cards can have moved - the game's own
     // cards are still in markup order - so the full order is only required once
@@ -2557,7 +2557,7 @@ console.log('--- boot before a save loads ---');
     }
     console.log('  timers started -> ' + earlyIntervals.join(', ') + '; errors ' + errors.length);
     if (!earlyIntervals.includes(50)) fail('auto clicker timer never started before a save loaded');
-    if (earlyIntervals.length !== 8) fail('started ' + earlyIntervals.length + ' timers, expected 8');
+    if (earlyIntervals.length !== 9) fail('started ' + earlyIntervals.length + ' timers, expected 9');
     if (errors.length) fail('boot threw before a save loaded: ' + errors[0]);
 
     // The save loads: the hatchery patch, still waiting, now wraps progressEggs.
@@ -2571,3 +2571,406 @@ console.log('--- boot before a save loads ---');
 
 console.log(failures ? failures + ' FAILURE(S) (boot before a save)' : 'boot-before-save checks passed');
 if (failures) process.exitCode = 1;
+
+// --- cloud save ------------------------------------------------------------
+// The real bundle with its cloud functions exposed, against a fake GitHub. The
+// newest export in test/ comes first; a small copy stands in where there is none.
+const runCloudChecks = async () => {
+    console.log('');
+    console.log('--- cloud save ---');
+    const path = require('path');
+    const { webcrypto } = require('crypto');
+
+    const EXPOSED = ['readCloud', 'updateCloud', 'connectCloud', 'replaceToken', 'readSlotText', 'writeSlot', 'compareCopies',
+        'uploadCopy', 'downloadNewest', 'downloadOlder', 'undoDownload', 'fetchPastWeek', 'fetchCloudSha', 'readSafetyCopy',
+        'uploadStoredSlot', 'cloudTick', 'cloudStatusText', 'parseUpload', 'uploadRunningSlot'];
+    const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
+    const ending = source.lastIndexOf('})();');
+    const exposedSource = source.slice(0, ending) + 'globalThis.cloud = { ' + EXPOSED.join(', ') + ' };\n' + source.slice(ending);
+
+    const TOKEN = 'github_pat_test';
+    const REPOSITORY = 'someone/pokeclicker-save';
+    const HOUR = 60 * 60 * 1000;
+    const START = Date.UTC(2026, 11, 19, 12, 0, 0);
+
+    const check = (name, isOk, detail = '') => {
+        console.log('  ' + (isOk ? 'ok  ' : 'BAD ') + name);
+        if (!isOk) fail('cloud: ' + name + (detail ? ' - ' + detail : ''));
+    };
+    const kindOf = async (task) => { try { await task(); return 'no error'; } catch (error) { return error.kind ?? String(error); } };
+
+    const makeGithub = (clock) => {
+        const github = { file: null, commits: [], requests: [], failWith: null, isPrivate: true, hasRepository: true, race: null };
+        const reply = (status, data, headers = {}) => ({
+            ok: status < 300, status, headers: { get: (name) => headers[name] ?? null }, json: async () => JSON.parse(JSON.stringify(data)),
+        });
+        github.commit = (content, message, time = clock.now) => {
+            const sha = require('crypto').createHash('sha1').update(content).digest('hex');
+            github.file = { sha, content };
+            github.commits.unshift({ id: 'c' + (github.commits.length + 1), sha, content, message, time });
+            return sha;
+        };
+        github.fetch = async (address, options) => {
+            const url = new URL(address);
+            github.requests.push({ address, method: options.method, body: options.body ?? '' });
+            if (github.failWith === 'network') throw new TypeError('Failed to fetch');
+            if (github.failWith) return reply(...github.failWith);
+            if (options.headers.Authorization !== 'Bearer ' + TOKEN) return reply(401, {});
+            const base = '/repos/' + REPOSITORY;
+            if (!github.hasRepository || !url.pathname.startsWith(base)) return reply(404, {});
+            const rest = url.pathname.slice(base.length);
+            if (rest === '') return reply(200, { private: github.isPrivate });
+            if (rest === '/commits') {
+                const since = Date.parse(url.searchParams.get('since') ?? '1970-01-01');
+                const size = Number(url.searchParams.get('per_page'));
+                const page = Number(url.searchParams.get('page') ?? 1);
+                return reply(200, github.commits.filter((commit) => commit.time >= since).slice((page - 1) * size, page * size)
+                    .map((commit) => ({ sha: commit.id, commit: { message: commit.message, committer: { date: new Date(commit.time).toISOString() } } })));
+            }
+            if (options.method === 'PUT') {
+                if (github.race) { const race = github.race; github.race = null; race(); }
+                const body = JSON.parse(options.body);
+                if (github.file && !body.sha) return reply(422, {});
+                if (body.sha && body.sha !== github.file?.sha) return reply(409, {});
+                return reply(200, { content: { sha: github.commit(body.content, body.message) } });
+            }
+            const ref = url.searchParams.get('ref');
+            const found = ref ? github.commits.find((commit) => commit.id === ref) : github.file;
+            // GitHub breaks its base64 into lines.
+            return found ? reply(200, { sha: found.sha, content: found.content.replace(/.{60}/g, '$&\n') }) : reply(404, {});
+        };
+        return github;
+    };
+
+    // One browser: its own storage, sharing the clock and GitHub with the others.
+    const makeComputer = (github, clock) => {
+        const items = new Map();
+        const computer = { items, notices: [], failSetting: null, running: null, loadState: -1 };
+        class FakeDate extends Date {
+            constructor(...parts) { if (parts.length) super(...parts); else super(clock.now); }
+            static now() { return clock.now; }
+        }
+        const computerContext = Object.assign({}, context, {
+            localStorage: {
+                getItem: (key) => items.get(key) ?? null,
+                setItem: (key, value) => {
+                    if (computer.failSetting?.(key)) throw new Error('QuotaExceededError');
+                    items.set(key, String(value));
+                },
+                removeItem: (key) => items.delete(key),
+            },
+            GameConstants: Object.assign({ formatDate: (date) => date.toISOString().replace(/T/, ' ').replace(/.\d+Z/, '') }, context.GameConstants),
+            GameLoadState: { states: { none: -1, running: 2 }, getLoadState: () => computer.loadState },
+            Save: { key: '', getSaveObject: () => computer.running.save },
+            Settings: Object.assign({}, context.Settings, { toJSON: () => computer.running.settings }),
+            Rand: { string: () => 'cloud' + (Math.floor(Math.random() * 1e6)) },
+            Notifier: { notify: ({ message }) => computer.notices.push(message) },
+            console: Object.assign({}, console, { log: () => {} }),
+            setInterval: () => 0,
+            setTimeout: () => 0,
+            clearTimeout: () => {},
+            fetch: github.fetch,
+            Date: FakeDate,
+            crypto: webcrypto,
+            AbortController, Response, Blob, CompressionStream, DecompressionStream, TextDecoder, btoa, atob,
+        });
+        vm.createContext(computerContext);
+        vm.runInContext(exposedSource, computerContext);
+        Object.assign(computer, computerContext.cloud, {
+            context: computerContext,
+            putSlot: (copy) => computer.writeSlot(computer.readCloud().slotKey, copy),
+            seconds: () => {
+                const text = computer.readSlotText(computer.readCloud().slotKey);
+                return text ? JSON.parse(text).save.statistics.secondsPlayed : null;
+            },
+            play: (copy) => {
+                computer.running = copy;
+                computerContext.player = copy.player;
+                computerContext.Save.key = computer.readCloud().slotKey;
+                computer.loadState = 2;
+            },
+        });
+        computer.state = async () => computer.compareCopies(computer.readCloud(), computer.seconds(), await computer.fetchCloudSha());
+        return computer;
+    };
+
+    const makePair = async () => {
+        const clock = { now: START };
+        const github = makeGithub(clock);
+        const work = makeComputer(github, clock);
+        const home = makeComputer(github, clock);
+        await work.connectCloud('Work', REPOSITORY, TOKEN);
+        await home.connectCloud('Home', REPOSITORY, TOKEN);
+        return { clock, github, work, home };
+    };
+
+    const saveDirectory = path.join(__dirname, 'test');
+    const newestSave = fs.existsSync(saveDirectory)
+        ? fs.readdirSync(saveDirectory).filter((name) => name.endsWith('.txt'))
+            .map((name) => path.join(saveDirectory, name))
+            .sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs)[0]
+        : null;
+    const smallCopy = {
+        player: { trainerId: 123456, name: 'Pokémon ✓' },
+        save: { update: { version: '0.10.26' }, statistics: { secondsPlayed: 1000 }, badgeCase: [true, false, true], party: { caughtPokemon: [{}, {}] } },
+        settings: { theme: 'yeti' },
+    };
+    const original = newestSave
+        ? JSON.parse(Buffer.from(fs.readFileSync(newestSave, 'utf8').trim(), 'base64').toString('utf8'))
+        : smallCopy;
+    console.log(newestSave ? '  using the newest real save' : '  no save in test/ - using a small copy');
+    const after = (copy, seconds) => {
+        const played = JSON.parse(JSON.stringify(copy));
+        played.save.statistics.secondsPlayed += seconds;
+        return played;
+    };
+
+    // 1. The real save there and back.
+    {
+        const { github, work, home } = await makePair();
+        work.putSlot(original);
+        check('a slot with nothing in the cloud is newer here', await work.state() === 'local');
+        check('an empty slot sees nothing to download', await home.state() === 'empty');
+        await work.uploadStoredSlot();
+        check('uploading makes it the same', await work.state() === 'same');
+        check('the other computer sees it ready', await home.state() === 'ready');
+        await home.downloadNewest();
+        const { slotKey } = home.readCloud();
+        const isUnchanged = ['player', 'save', 'settings']
+            .every((part) => home.items.get(part + slotKey) === JSON.stringify(original[part]));
+        check('the downloaded save is unchanged', isUnchanged);
+        check('downloading makes it the same', await home.state() === 'same');
+        check('an empty slot leaves nothing to undo', !home.readSafetyCopy());
+        const upload = home.parseUpload({ sha: 'x', commit: { message: github.commits[0].message } });
+        const { save } = original;
+        check('the label carries computer, time and progress', upload.computer === 'Work' && upload.time === '2026-12-19 12:00:00'
+            && upload.seconds === save.statistics.secondsPlayed && upload.pokedex === save.party.caughtPokemon.length
+            && upload.badges === save.badgeCase.filter(Boolean).length);
+        console.log('  uploaded ' + Math.round(github.file.content.length / 1000) + ' KB');
+        const sent = github.requests.map((request) => request.address + request.body).join('')
+            + github.commits.map((commit) => commit.message).join('') + work.notices.join('');
+        check('the token is in no address, body, label or notice', !sent.includes(TOKEN));
+        check('only GitHub\'s API is called', github.requests.every((request) => request.address.startsWith('https://api.github.com/')));
+        check('no helper key looks like a save slot', [...home.items.keys()].filter((key) => key.startsWith('save')).length === 1);
+    }
+
+    // 2. Which copy is newer.
+    {
+        const { github, work, home } = await makePair();
+        work.putSlot(original);
+        await work.uploadStoredSlot();
+        await home.downloadNewest();
+        home.putSlot(after(original, 600));
+        check('playing makes this computer newer', await home.state() === 'local');
+        await home.uploadStoredSlot();
+        check('the other computer then sees the cloud newer', await work.state() === 'cloud');
+        work.putSlot(after(original, 60));
+        check('playing both is both changed', await work.state() === 'both');
+        work.updateCloud({ syncedSha: null });
+        check('a save with no sync record is both changed', await work.state() === 'both');
+        home.putSlot(original);
+        check('behind its own upload counts as cloud newer', await home.state() === 'cloud');
+        github.file = null;
+        check('a cloud file that is gone leaves this computer newer', await home.state() === 'local');
+        await home.uploadStoredSlot();
+        check('and it can be uploaded again', await home.state() === 'same');
+    }
+
+    // 3. Stale uploads.
+    {
+        const { github, work, home } = await makePair();
+        work.putSlot(original);
+        await work.uploadStoredSlot();
+        await home.downloadNewest();
+        home.putSlot(after(original, 600));
+        await home.uploadStoredSlot();
+        const homeSha = github.file.sha;
+        work.putSlot(after(original, 60));
+        check('a stale upload is refused', await kindOf(() => work.uploadStoredSlot()) === 'stale');
+        check('and changes nothing in the cloud', github.file.sha === homeSha);
+        await work.uploadStoredSlot({ isForced: true });
+        check('a forced one replaces it', github.file.sha !== homeSha && await work.state() === 'same');
+        github.race = () => github.commit('AAAA', 'someone else');
+        home.updateCloud({ syncedSha: github.file.sha });
+        check('losing a race is stale too', await kindOf(() => home.uploadStoredSlot()) === 'stale');
+        const fresh = await makePair();
+        fresh.work.putSlot(original);
+        await fresh.work.uploadStoredSlot();
+        fresh.home.putSlot(after(original, 5));
+        check('a never-synced save cannot replace the cloud unasked', await kindOf(() => fresh.home.uploadStoredSlot()) === 'stale');
+    }
+
+    // 4. Automatic uploads.
+    {
+        const { clock, github, work, home } = await makePair();
+        work.putSlot(original);
+        await work.cloudTick();
+        clock.now += HOUR;
+        await work.cloudTick();
+        check('nothing uploads by itself on the selector', github.commits.length === 0);
+        work.play(original);
+        work.context.Save.key = 'local1';
+        await work.cloudTick();
+        clock.now += HOUR;
+        await work.cloudTick();
+        check('nothing uploads while a local slot is open', github.commits.length === 0);
+
+        work.play(original);
+        await work.cloudTick();
+        check('nothing uploads in the first minute', github.commits.length === 0);
+        clock.now += 60 * 1000;
+        await work.cloudTick();
+        check('an overdue upload runs after a minute', github.commits.length === 1);
+        check('a successful one says nothing', work.notices.length === 0);
+        clock.now += 3 * HOUR - 1000;
+        await work.cloudTick();
+        check('the next waits three hours', github.commits.length === 1);
+        check('the status counts down', work.cloudStatusText() === 'Uploaded 2 h 59 min ago, next in less than 1 min', work.cloudStatusText());
+        clock.now += 1000;
+        await work.cloudTick();
+        check('then runs, changed or not', github.commits.length === 2);
+        clock.now += 20 * HOUR;
+        await work.cloudTick();
+        check('one missed during sleep runs on waking', github.commits.length === 3);
+        work.updateCloud({ lastUploadAt: clock.now + 50 * HOUR });
+        await work.cloudTick();
+        check('a clock set back does not stop it', github.commits.length === 4);
+
+        await home.downloadNewest();
+        home.putSlot(after(original, 600));
+        await home.uploadStoredSlot();
+        const homeSha = github.file.sha;
+        for (let round = 0; round < 3; round++) {
+            clock.now += 3 * HOUR;
+            await work.cloudTick();
+        }
+        check('a newer cloud copy is never replaced', github.file.sha === homeSha);
+        check('and is mentioned once', work.notices.length === 1, work.notices.join(' / '));
+        check('the status names who uploaded', /^Skipped: Home uploaded at /.test(work.cloudStatusText()), work.cloudStatusText());
+        await work.uploadRunningSlot({ isForced: true });
+        check('uploading clears it', /^Uploaded/.test(work.cloudStatusText()), work.cloudStatusText());
+    }
+
+    // 5. Failures while playing.
+    {
+        const { clock, github, work } = await makePair();
+        work.play(original);
+        await work.cloudTick();
+        github.failWith = 'network';
+        clock.now += 60 * 1000;
+        await work.cloudTick();
+        const attempts = github.requests.length;
+        clock.now += 4 * 60 * 1000;
+        await work.cloudTick();
+        check('offline waits five minutes', github.requests.length === attempts);
+        clock.now += 60 * 1000;
+        await work.cloudTick();
+        check('then tries again', github.requests.length > attempts);
+        check('and notifies once', work.notices.length === 1, work.notices.join(' / '));
+        github.failWith = null;
+        clock.now += 5 * 60 * 1000;
+        await work.cloudTick();
+        check('and recovers', github.commits.length === 1 && /^Uploaded/.test(work.cloudStatusText()));
+        github.failWith = [401, {}];
+        clock.now += 3 * HOUR;
+        await work.cloudTick();
+        const refusedAt = github.requests.length;
+        clock.now += 3 * HOUR;
+        await work.cloudTick();
+        check('a refused token is not retried', github.requests.length === refusedAt);
+        github.failWith = [403, {}];
+        work.putSlot(original);
+        check('a token that cannot write says so', await kindOf(() => work.uploadStoredSlot()) === 'readonly');
+        github.failWith = [403, {}, { 'x-ratelimit-remaining': '0' }];
+        check('a rate limit counts as offline', await kindOf(() => work.uploadStoredSlot()) === 'offline');
+        github.failWith = null;
+        github.hasRepository = false;
+        check('a lost repository is not an empty cloud', await kindOf(() => work.fetchCloudSha()) === 'missing');
+    }
+
+    // 6. Replacing, restoring and undoing.
+    {
+        const { github, work, home } = await makePair();
+        work.putSlot(original);
+        await work.uploadStoredSlot();
+        const firstCommit = github.commits[0].id;
+        await home.downloadNewest();
+        home.putSlot(after(original, 600));
+        await home.uploadStoredSlot();
+        const start = original.save.statistics.secondsPlayed;
+
+        work.putSlot(after(original, 60));
+        await work.downloadNewest();
+        check('a download replaces the save', work.seconds() === start + 600);
+        await work.undoDownload();
+        check('undo brings it back', work.seconds() === start + 60 && await work.state() === 'both');
+        await work.undoDownload();
+        check('undoing again swaps back', work.seconds() === start + 600 && await work.state() === 'same');
+
+        await work.downloadOlder(firstCommit);
+        check('an older upload reads as newer here', work.seconds() === start && await work.state() === 'local');
+        await work.uploadStoredSlot();
+        check('and uploads without a stale warning', await work.state() === 'same');
+        await home.downloadOlder(github.commits[0].id);
+        check('importing the newest reads as the same', await home.state() === 'same');
+
+        const before = JSON.stringify([...work.items]);
+        github.commit(Buffer.from('not gzip').toString('base64'), 'damaged');
+        check('a damaged copy is refused', await kindOf(() => work.downloadNewest()) === 'invalid');
+        check('and changes nothing', JSON.stringify([...work.items]) === before);
+
+        const { slotKey } = home.readCloud();
+        const goodCommit = github.commits.find((commit) => commit.id === firstCommit).id;
+        home.putSlot(after(original, 900));
+        for (const [name, key] of [['the safety copy', 'pokeclicker-helper.cloud.safety'], ['half the save', 'save' + slotKey]]) {
+            const slotBefore = home.readSlotText(slotKey);
+            const safetyBefore = home.items.get('pokeclicker-helper.cloud.safety');
+            let hasFailed = false;
+            home.failSetting = (candidate) => candidate === key && !hasFailed && (hasFailed = true);
+            const kind = await kindOf(() => home.downloadOlder(goodCommit));
+            home.failSetting = null;
+            check('no room for ' + name + ' leaves the old save', kind === 'storage' && home.readSlotText(slotKey) === slotBefore
+                && home.items.get('pokeclicker-helper.cloud.safety') === safetyBefore, kind);
+        }
+    }
+
+    // 7. The past week.
+    {
+        const { clock, github, work } = await makePair();
+        for (let index = 0; index < 130; index++) {
+            github.commit('AAAA' + index, '[v0.10.26] PokeClicker 2026-12-18 10:00:00 - Home\n\nplayed: ' + index, clock.now - index * HOUR / 2);
+        }
+        github.commits.sort((left, right) => right.time - left.time);
+        check('every page of the week is listed', (await work.fetchPastWeek()).length === 130);
+        github.commits.forEach((commit) => { commit.time -= 30 * 24 * HOUR; });
+        check('after a long break the newest is still offered', (await work.fetchPastWeek()).length === 1);
+        const odd = work.parseUpload({ sha: 'x', commit: { message: 'Edited by hand', committer: { date: '2026-12-01T10:00:00Z' } } });
+        check('a commit made by hand still lists', odd.computer === 'Unknown' && odd.time === '2026-12-01 10:00:00');
+    }
+
+    // 8. Setup and token.
+    {
+        const { github, work } = await makePair();
+        const { slotKey } = work.readCloud();
+        const before = JSON.stringify(work.readCloud());
+        check('a bad token is not kept', await kindOf(() => work.replaceToken('wrong')) === 'refused' && JSON.stringify(work.readCloud()) === before);
+        check('nor a repository that is not found', await kindOf(() => work.connectCloud('Work', 'someone/else', TOKEN)) === 'missing');
+        github.isPrivate = false;
+        check('nor a public one', await kindOf(() => work.connectCloud('Work', REPOSITORY, TOKEN)) === 'public');
+        github.isPrivate = true;
+        check('nor an empty form', await kindOf(() => work.connectCloud('', '', '')) === 'form');
+        await work.connectCloud('Work PC', 'https://github.com/' + REPOSITORY + '.git', '');
+        const record = work.readCloud();
+        check('a pasted address works, and reconnecting keeps the slot and token', record.repository === REPOSITORY
+            && record.slotKey === slotKey && record.token === TOKEN && record.computer === 'Work PC');
+        work.items.set('pokeclicker-helper.cloud', '{"slotKey":"a\'b","token":5}');
+        check('a damaged record counts as not set up', work.readCloud().slotKey === null && work.readCloud().token === null);
+    }
+};
+
+runCloudChecks()
+    .catch((error) => fail('cloud checks threw: ' + (error.stack ?? error)))
+    .then(() => {
+        console.log(failures ? failures + ' FAILURE(S) (cloud save)' : 'cloud save checks passed');
+        if (failures) process.exitCode = 1;
+    });

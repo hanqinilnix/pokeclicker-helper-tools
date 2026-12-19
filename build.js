@@ -35,6 +35,7 @@ const MODULE_ORDER = [
     'hatchery.js',
     'quests.js',
     'bulk-selling.js',
+    'cloud-save.js',
     'boot.js',
 ];
 

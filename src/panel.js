@@ -145,6 +145,7 @@
         refreshHatcheryButton();
         refreshSafariButton();
         refreshFarmTab();
+        refreshCloudPanel();
         savePreferences();
     }
 
@@ -191,8 +192,7 @@
 
     // Defaults first, then any dragged position overrides.
     const placeAllPanels = () => {
-        const panel = controlElements.panel;
-        const crawlerPanel = controlElements.crawlerPanel;
+        const { panel, crawlerPanel, cloudPanel } = controlElements;
         if (!panel) {
             return false;
         }
@@ -203,6 +203,7 @@
             return false;
         }
         topAnchor.parentNode.insertBefore(panel, topAnchor.nextSibling);
+        panel.parentNode.insertBefore(cloudPanel, panel.nextSibling);
 
         // Above the town map, which puts it between the battle view and the map.
         if (crawlerPanel) {
@@ -218,7 +219,7 @@
         }
 
         // Saved order, not build order, or a card anchors to an unmoved neighbour.
-        [panel, crawlerPanel]
+        [panel, cloudPanel, crawlerPanel]
             .filter((card) => card && savedColumnOrder(card.parentNode.id).includes(card.id))
             .sort((left, right) => savedColumnOrder(left.parentNode.id).indexOf(left.id)
                 - savedColumnOrder(right.parentNode.id).indexOf(right.id))
@@ -235,6 +236,7 @@
         }
         buildPanel();
         buildCrawlerPanel();
+        buildCloudPanel();
         placeAllPanels();
         refreshPanel();
         return true;
